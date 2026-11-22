@@ -1,0 +1,50 @@
+# TarangaTrace
+
+TarangaTrace is a local Indian equity market research engine. It validates one-minute OHLCV bars, builds causal candle features, compares simple baselines with logistic regression, evaluates 1- and 5-minute direction labels on chronological dates, and simulates cost-aware next-bar execution. It also provides a synthetic price-time matching engine and a separate analyzer for licensed quote snapshots.
+
+**The engine does not place orders. Synthetic output is a software demonstration, not evidence of market predictability or profitability.** Bar-based simulation cannot establish executable fills, queue position, institution identity, or millisecond behavior.
+
+## Start here
+
+Python 3.11–3.13 is supported.
+
+```bash
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python '.[dev,dashboard]'
+.venv/bin/python main.py demo --sessions 30
+.venv/bin/streamlit run dashboard/app.py
+```
+
+The demo creates synthetic business dates and Gaussian random-walk prices. Its date sequence is not an NSE holiday calendar. Run `main.py --help` for the CSV research and validation commands.
+
+## Inputs needed for real-market research
+
+Use locally exported, authorized one-minute OHLCV data for **RELIANCE, INFY and HDFCBANK**. At least 30 shared sessions are needed to create chronological splits; several months are better for uncertainty and regime analysis. Canonical columns are:
+
+```csv
+timestamp,symbol,open,high,low,close,volume
+```
+
+Timestamps must be timezone-aware Asia/Kolkata bar-end times: the completed 09:15–09:16 bar is `09:16`, and a regular session ends at `15:30`. Also provide a CSV calendar with one `session` column and one approved `YYYY-MM-DD` date per row. The validator rejects incomplete sessions (375 one-minute bars per symbol/date), duplicate or out-of-order observations, missing time zones, inconsistent OHLC, and unapproved calendar dates. Special, short, halted and auction sessions need an explicitly reviewed policy.
+
+Copy `config/provenance.example.json` and fill it with the provider/feed, a non-secret permission reference, timestamp conversion, and the price/volume corporate-action basis. Set `authorized_for_research` to true only when the provider terms permit your planned local storage and research. Never put credentials in chat or source control. The original CSV bytes are preserved by SHA-256 under `data/raw/`; the input file is not edited.
+
+Example:
+
+```bash
+.venv/bin/python main.py validate --csv /path/to/bars.csv --calendar /path/to/calendar.csv
+.venv/bin/python main.py run --csv /path/to/bars.csv --calendar /path/to/calendar.csv \
+  --provenance /path/to/provenance.json
+```
+
+Runs are saved under `reports/runs/` with hashes, data-quality evidence, features, frozen models, held-out forecasts, walk-forward and validation-only randomized-label/feature-ablation diagnostics, pattern summaries, and cost/delay trade ledgers. Before completion, the engine audits saved probabilities, model identity, outcomes, hashes and trade arithmetic. Recheck a trusted local run with `.venv/bin/python main.py audit --run-dir /path/to/reports/runs/RUN_NAME`. Audit loads fitted joblib files, so do not audit artifacts from untrusted sources. Set nondefault experiments in a copy of `config/default.json`; the run stores its settings. A changed configuration starts a separate run.
+
+## Engine boundary
+
+- BAR is the implemented prediction path. It uses bar-end times, session-local contiguous features, 5 bp labels, common chronological dates, an embargo, training-only scaling and selection on validation log loss before the test forecasts.
+- QUOTE implements best-quote spread, midpoint, queue imbalance, microprice and snapshot OFI. It does not infer every underlying event.
+- EVENT reconstruction requires a separately licensed event feed, official protocol specifications and sequence/recovery rules; it is not implemented.
+- The in-memory matching simulator follows price-time priority for software experiments. It is not an NSE gateway or exchange reconstruction.
+- Synthetic runs are always marked `DEMONSTRATION_ONLY`. Historical runs remain `EMPIRICAL_VALIDATION_INCOMPLETE` until their remaining review gates are complete.
+
+See [the development plan](docs/DEVELOPMENT_PLAN.md), [user input checklist](docs/USER_REQUIREMENTS.md), [algorithm specification](docs/ALGORITHM_SPEC.md), [cross-verification register](docs/CROSS_VERIFICATION.md), [provisional HLD](docs/HLD.md), [provisional LLD](docs/LLD.md), [preliminary literature review](research/LITERATURE_REVIEW.md), and the [master prompt](docs/MASTER_PROMPT.md). The original HLD and LLD named in the prompt were not present in the workspace; these are new drafts.

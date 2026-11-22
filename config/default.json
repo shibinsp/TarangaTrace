@@ -1,0 +1,16 @@
+{
+  "seed": 42,
+  "symbols": ["RELIANCE", "INFY", "HDFCBANK"],
+  "horizons": [1, 5],
+  "movement_threshold_bps": 5.0,
+  "confidence_threshold": 0.55,
+  "embargo_sessions": 1,
+  "cost_bps_per_side": [5, 10, 20],
+  "slippage_bps_per_side": 1.0,
+  "delay_bars": [0, 1, 2],
+  "minimum_research_sessions": 30,
+  "bootstrap_samples": 200,
+  "diagnostic_permutations": 20,
+  "timezone": "Asia/Kolkata",
+  "timestamp_convention": "bar_end"
+}

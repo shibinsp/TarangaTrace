@@ -1,0 +1,9 @@
+{
+  "data_mode": "BAR",
+  "source": "REPLACE with provider and product/feed name",
+  "authorization": "REPLACE with a non-secret description or reference for permitted research and storage use",
+  "authorized_for_research": false,
+  "timestamp_convention": "bar_end",
+  "corporate_actions": "REPLACE with price/volume adjustment basis and reviewed corporate-action handling",
+  "normalization": "REPLACE with a description of any explicit conversion from the original provider export"
+}

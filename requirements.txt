@@ -1,0 +1,2 @@
+# Install the engine, dashboard and test tools into a virtual environment.
+.[dev,dashboard]
