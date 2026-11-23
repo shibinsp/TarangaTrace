@@ -1,6 +1,7 @@
 """Read-only local report explorer. Run from the repository root."""
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -11,11 +12,61 @@ st.set_page_config(page_title="TarangaTrace · Research Engine", layout="wide")
 st.title("TarangaTrace")
 st.caption("Indian Market Intelligence & Price Discovery · Engine prototype 0.1")
 root = Path(os.environ.get("TARANGATRACE_WORKSPACE", Path(__file__).resolve().parents[1]))
-runs = sorted((root / "reports" / "runs").glob("*/report.json"), reverse=True)
+runs = []
+for path in sorted((root / "reports" / "runs").glob("*/report.json"), reverse=True):
+    try:
+        status = json.loads((path.parent / "status.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        continue
+    if status.get("status") == "COMPLETED":
+        runs.append(path)
+with st.sidebar.expander("Import an experiment"):
+    with st.form("import_experiment"):
+        st.caption("Upload one-minute OHLCV bars, the approved session dates and the source metadata.")
+        bars_file = st.file_uploader("Bar-end OHLCV CSV", type="csv")
+        dates_file = st.file_uploader("Session calendar CSV", type="csv")
+        metadata_file = st.file_uploader("Provenance JSON", type="json")
+        submitted = st.form_submit_button("Run experiment")
+    if submitted:
+        if any(item is None for item in (bars_file, dates_file, metadata_file)):
+            st.error("Select all three files to run the experiment.")
+        else:
+            from tarangatrace.ingestion.csv_source import read_calendar
+            from tarangatrace.pipeline import run_experiment
+
+            try:
+                metadata = json.loads(metadata_file.getvalue())
+                if not isinstance(metadata, dict):
+                    raise TypeError("Provenance must be a JSON object.")
+                with tempfile.TemporaryDirectory() as folder:
+                    calendar = Path(folder) / "calendar.csv"
+                    calendar.write_bytes(dates_file.getvalue())
+                    source = Path(folder) / "bars" / Path(bars_file.name).name
+                    source.parent.mkdir()
+                    source.write_bytes(bars_file.getvalue())
+                    with st.spinner("Validating bars and running the experiment…"):
+                        new_run = run_experiment(source, provenance=metadata,
+                                                 approved_sessions=read_calendar(calendar),
+                                                 workspace=root)
+            except (TypeError, ValueError, OSError, RuntimeError) as exc:
+                st.error(str(exc))
+            else:
+                st.session_state["experiment"] = new_run / "report.json"
+                st.rerun()
 if not runs:
-    st.info("No completed experiment yet. Run: .venv/bin/python main.py demo")
+    st.info("Create a sample experiment to explore forecasts and backtests for three stocks over 30 synthetic sessions.")
+    if st.button("Create sample experiment", type="primary"):
+        from tarangatrace.pipeline import run_demo
+
+        try:
+            with st.spinner("Generating bars, evaluating forecasts and checking results…"):
+                run_demo(workspace=root)
+        except (OSError, RuntimeError, ValueError) as exc:
+            st.error(f"Experiment could not finish. {exc}")
+        else:
+            st.rerun()
     st.stop()
-selected = st.sidebar.selectbox("Saved experiment", runs, format_func=lambda p: p.parent.name)
+selected = st.sidebar.selectbox("Saved experiment", runs, key="experiment", format_func=lambda p: p.parent.name)
 report = json.loads(selected.read_text())
 run_dir = selected.parent
 if report["data_mode"] == "SYNTHETIC":
@@ -28,12 +79,14 @@ page = st.sidebar.radio("Inspect", ["Overview", "Candles", "Market decoder", "Pa
                                     "Prediction vs actual", "Market depth", "Model comparison",
                                     "Backtesting", "Hypotheses", "Data quality"])
 bars = pd.read_parquet(run_dir / "bars.parquet")
-symbol = st.sidebar.selectbox("Stock", sorted(bars.symbol.unique()))
+if page in ("Candles", "Market decoder", "Predictions", "Prediction vs actual"):
+    symbol = st.sidebar.selectbox("Stock", sorted(bars.symbol.unique()))
 horizon = st.sidebar.selectbox("Horizon (minutes)", sorted(report["horizons"], key=int))
 evaluation = report["horizons"][horizon]
 st.sidebar.caption(f"Model: {evaluation['selected_model']}\n\nVersion: {evaluation['model_version']}")
-session = st.sidebar.selectbox("Session", sorted(bars.session.unique(), reverse=True))
-subset = bars.loc[(bars.symbol == symbol) & (bars.session == session)]
+if page in ("Candles", "Market decoder"):
+    session = st.sidebar.selectbox("Session", sorted(bars.session.unique(), reverse=True))
+    subset = bars.loc[(bars.symbol == symbol) & (bars.session == session)]
 if page == "Overview":
     a, b, c = st.columns(3)
     a.metric("Shared sessions", report["sessions"])
@@ -65,6 +118,10 @@ elif page == "Patterns":
 elif page in ("Predictions", "Prediction vs actual"):
     predictions = pd.read_csv(run_dir / f"predictions_{horizon}m.csv")
     predictions = predictions.loc[predictions.symbol.eq(symbol)]
+    dates = sorted(predictions.session.unique(), reverse=True)
+    if dates:
+        session = st.sidebar.selectbox("Session", dates)
+        predictions = predictions.loc[predictions.session.eq(session)]
     st.caption("Historical held-out forecasts only. ABSTAIN means no signal was issued. Probabilities describe model output, not validated trading confidence.")
     if page == "Predictions":
         cols = ["timestamp", "horizon_minutes", "current_price", "p_up", "p_down", "p_flat",
@@ -72,6 +129,10 @@ elif page in ("Predictions", "Prediction vs actual"):
     else:
         cols = ["timestamp", "target_timestamp", "predicted_direction", "direction", "actual_direction"]
     st.dataframe(predictions[cols], hide_index=True)
+    if dates:
+        st.download_button("Download filtered forecasts", predictions.to_csv(index=False),
+                           file_name=f"{report['data_mode']}_{symbol}_{session}_{horizon}m.csv",
+                           mime="text/csv")
 elif page == "Market depth":
     st.info("No licensed quote/depth dataset is loaded in this BAR run. The synthetic matching simulator and standalone quote analyzer are available in Python.")
 elif page == "Model comparison":
@@ -82,6 +143,12 @@ elif page == "Model comparison":
     st.dataframe(frame[[col for col in columns if col in frame]])
     st.json(evaluation["bootstrap"], expanded=False)
     st.json(evaluation["split"], expanded=False)
+    if "regimes" in evaluation:
+        regimes = evaluation["regimes"]
+        st.subheader("Held-out forecasts by market condition")
+        st.caption(regimes["definition"])
+        table = pd.DataFrame.from_dict(regimes["groups"], orient="index")
+        st.dataframe(table.reindex(columns=["sessions", "observations", "log_loss", "accuracy", "coverage"]))
     diagnostics = report.get("validation_diagnostics", {}).get(horizon)
     if diagnostics and diagnostics["status"] == "computed":
         st.subheader("Pre-holdout diagnostics")
@@ -94,10 +161,33 @@ elif page == "Backtesting":
     scenarios = [b for b in report["backtests"] if str(b["horizon_minutes"]) == horizon]
     st.caption("Fixed capital equally reserved per stock. Entry uses next bar open; costs, slippage and delay are assumptions. No live orders.")
     cols = ["cost_bps_per_side", "slippage_bps_per_side", "delay_bars", "number_of_trades",
-            "net_pnl_on_initial_capital", "win_rate", "max_drawdown", "exposure"]
+            "net_pnl_on_initial_capital", "win_rate", "maximum_drawdown", "exposure"]
     frame = pd.DataFrame(scenarios)
     st.dataframe(frame[[c for c in cols if c in frame]], hide_index=True)
-    st.json(scenarios[0], expanded=False)
+    scenario = st.selectbox(
+        "Execution scenario (all stocks)", scenarios,
+        format_func=lambda item: (f"{item['cost_bps_per_side']:g} bps cost per side · "
+                                  f"{item['delay_bars']} bar delay"),
+    )
+    predictions = pd.read_csv(run_dir / f"predictions_{horizon}m.csv",
+                              usecols=["direction", "abstention_reason"])
+    counts = predictions.direction.value_counts().reindex(["UP", "DOWN", "FLAT", "ABSTAIN"], fill_value=0)
+    st.subheader("Forecast decisions")
+    for column, (direction, count) in zip(st.columns(4), counts.items()):
+        column.metric(direction, f"{count:,}")
+    st.write(f"{len(predictions):,} forecasts · {scenario['number_of_trades']:,} trades · "
+             f"{scenario['skipped_signals']:,} skipped")
+    if scenario["skip_reasons"]:
+        reasons = pd.Series(scenario["skip_reasons"], name="Forecasts").rename_axis("Skip reason").reset_index()
+        reasons["Skip reason"] = reasons["Skip reason"].str.replace("_", " ").str.capitalize()
+        st.dataframe(reasons, hide_index=True)
+    abstentions = predictions.loc[predictions.direction.eq("ABSTAIN"), "abstention_reason"].value_counts()
+    if not abstentions.empty:
+        st.caption("Abstentions by reason")
+        reasons = abstentions.rename("Forecasts").rename_axis("Reason").reset_index()
+        reasons["Reason"] = reasons["Reason"].str.replace("_", " ").str.capitalize()
+        st.dataframe(reasons, hide_index=True)
+    st.json(scenario, expanded=False)
 elif page == "Hypotheses":
     st.dataframe(pd.DataFrame(report["hypotheses"]), hide_index=True)
 else:

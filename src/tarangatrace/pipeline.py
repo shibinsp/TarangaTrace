@@ -22,6 +22,7 @@ from .models import (
     validation_diagnostics,
     walk_forward_evaluate,
 )
+from .models.regimes import evaluate_regimes
 from .patterns import PatternEngine
 from .validation import DataValidationError, audit_run, validate_bars
 
@@ -146,6 +147,8 @@ def run_experiment(csv_path, *, provenance, approved_sessions, workspace=".", co
                 confidence_threshold=config.confidence_threshold,
                 movement_threshold_bps=config.movement_threshold_bps,
                 embargo_sessions=config.embargo_sessions, data_mode=mode)
+            result.report["regimes"] = evaluate_regimes(
+                split.train, prepared, result.predictions, config.confidence_threshold)
             result.predictions["prediction_context"] = "HISTORICAL_REPLAY"
             result.predictions.to_csv(run_dir / f"predictions_{horizon}m.csv", index=False)
             write_json(run_dir / f"evaluation_{horizon}m.json", result.report)

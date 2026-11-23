@@ -48,3 +48,21 @@ Runs are saved under `reports/runs/` with hashes, data-quality evidence, feature
 - Synthetic runs are always marked `DEMONSTRATION_ONLY`. Historical runs remain `EMPIRICAL_VALIDATION_INCOMPLETE` until their remaining review gates are complete.
 
 See [the development plan](docs/DEVELOPMENT_PLAN.md), [user input checklist](docs/USER_REQUIREMENTS.md), [algorithm specification](docs/ALGORITHM_SPEC.md), [cross-verification register](docs/CROSS_VERIFICATION.md), [provisional HLD](docs/HLD.md), [provisional LLD](docs/LLD.md), [preliminary literature review](research/LITERATURE_REVIEW.md), and the [master prompt](docs/MASTER_PROMPT.md). The original HLD and LLD named in the prompt were not present in the workspace; these are new drafts.
+
+For Upstox historical data, install the dependencies above and set
+`UPSTOX_ANALYTICS_TOKEN` in the local project .env or process environment.
+Run `.venv/bin/python scripts/fetch_upstox.py --start YYYY-MM-DD --end YYYY-MM-DD`
+with the dates of your authorized research period. Each download directory under
+`data/raw/` contains original responses, source hashes and a combined bars.csv.
+The importer shifts candle start timestamps forward one minute to label bar ends.
+Use the calendar and provenance inputs above to validate the export before training.
+
+For local use after installation, run `./scripts/start.sh`. On a fresh workspace,
+choose **Create sample experiment** to generate the first report. Open
+**Predictions**, select a stock, horizon and session, then choose **Download
+filtered forecasts** to export those rows with the data mode and model version.
+
+Choose **Import an experiment** in the sidebar to upload the three files described
+above. Select **Run experiment** to validate the input, train and evaluate the
+models, and open the saved report. Imports retain local raw data and per-run
+results under the dashboard workspace.
