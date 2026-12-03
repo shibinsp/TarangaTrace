@@ -27,7 +27,7 @@ class SessionSplit:
 
 
 def chronological_split(frame: pd.DataFrame, horizon: int, *, embargo_sessions: int = 1,
-                        train_fraction: float = 0.6, validation_fraction: float = 0.2) -> SessionSplit:
+                        holdout_sessions: int | None = None, train_fraction: float = 0.6, validation_fraction: float = 0.2) -> SessionSplit:
     """Split the union of dates across symbols; purge incomplete/cross-date labels.
 
     Date assignment never depends on labels, prices, feature values or symbol order.
@@ -47,6 +47,12 @@ def chronological_split(frame: pd.DataFrame, horizon: int, *, embargo_sessions: 
     sessions = sorted(frame["session"].dropna().astype(str).unique())
     n_train = int(len(sessions) * train_fraction)
     n_val = int(len(sessions) * validation_fraction)
+    if holdout_sessions is not None:
+        if type(holdout_sessions) is not int or not 0 < holdout_sessions < len(sessions):
+            raise ValueError("Insufficient sessions or invalid holdout_sessions for fixed holdout.")
+        development = len(sessions) - holdout_sessions
+        n_train = int(development * (train_fraction / (train_fraction + validation_fraction)))
+        n_val = development - n_train
     raw = {"train": sessions[:n_train], "validation": sessions[n_train:n_train + n_val],
            "test": sessions[n_train + n_val:]}
     assigned = {key: dates[:-embargo_sessions] if embargo_sessions and key != "test" else dates
@@ -182,7 +188,7 @@ def _eligible(frame: pd.DataFrame, feature_columns: Sequence[str]) -> pd.DataFra
 def train_and_evaluate(frame: pd.DataFrame, feature_columns: Sequence[str], horizon: int = 1,
                        *, seed: int = 42, confidence_threshold: float = 0.55,
                        movement_threshold_bps: float = 5.0, embargo_sessions: int = 1,
-                       bootstrap_samples: int = 200, data_mode: str = "UNKNOWN",
+                       holdout_sessions: int | None = None, bootstrap_samples: int = 200, data_mode: str = "UNKNOWN",
                        freeze_callback=None) -> ExperimentResult:
     """Select by validation log loss, freeze, then evaluate an untouched date holdout.
 
@@ -200,7 +206,7 @@ def train_and_evaluate(frame: pd.DataFrame, feature_columns: Sequence[str], hori
     missing = set(feature_columns).union({"ret_1", "close"}) - set(frame.columns)
     if missing:
         raise ValueError(f"Missing feature columns: {sorted(missing)}")
-    split = chronological_split(frame, horizon, embargo_sessions=embargo_sessions)
+    split = chronological_split(frame, horizon, embargo_sessions=embargo_sessions, holdout_sessions=holdout_sessions)
     train, validation, test = [_eligible(getattr(split, name), feature_columns)
                                for name in ("train", "validation", "test")]
     if any(part.empty for part in (train, validation, test)):
@@ -239,7 +245,12 @@ def train_and_evaluate(frame: pd.DataFrame, feature_columns: Sequence[str], hori
     predictions["target_timestamp"] = test[f"target_time_{horizon}"].to_numpy()
     if model.fingerprint != frozen_fingerprint:
         raise RuntimeError("Model changed during holdout evaluation.")
+    calls = predictions[predictions["direction"].isin(("UP", "DOWN"))]
+    correct_calls = int(calls["direction"].eq(calls["actual_direction"]).sum())
     report = {
+        "directional_signals": {"calls": len(calls), "eligible": len(predictions), "correct": correct_calls,
+                                "coverage": len(calls) / len(predictions),
+                                "hit_rate": correct_calls / len(calls) if len(calls) else None},
         "horizon_minutes": horizon, "data_mode": data_mode, "seed": seed,
         "model_version": frozen_fingerprint, "selected_model": model.selected_name,
         "selection_criterion": "Lowest validation multiclass log loss; fixed preference order for exact ties",
@@ -252,7 +263,9 @@ def train_and_evaluate(frame: pd.DataFrame, feature_columns: Sequence[str], hori
         "validation": validation_metrics, "test": test_metrics,
         "selected_test": test_metrics[model.selected_name],
         "bootstrap": session_bootstrap(test[label], selected_p, test["session"], seed=seed,
-                                       samples=bootstrap_samples, comparator_probabilities=test_probabilities["frequency"]),
+                                       samples=bootstrap_samples, comparator_probabilities=test_probabilities["frequency"],
+                                       baseline_predictions={name: p.argmax(axis=1) for name, p in test_probabilities.items()
+                                                             if name != "logistic_regression"}),
         "validation_status": "DEMONSTRATION_ONLY" if data_mode.upper() == "SYNTHETIC" or split.metadata["total_sessions"] < 30
                              else "EMPIRICAL_RESEARCH_ONLY",
         "metric_notes": ["All models use identical finite-feature observations.",
@@ -273,7 +286,7 @@ def train_and_evaluate(frame: pd.DataFrame, feature_columns: Sequence[str], hori
 def walk_forward_evaluate(frame: pd.DataFrame, feature_columns: Sequence[str], horizon: int = 1,
                           *, seed: int = 42, confidence_threshold: float = 0.55,
                           movement_threshold_bps: float = 5.0, embargo_sessions: int = 1,
-                          folds: int = 3, evaluation_sessions: int = 2,
+                          holdout_sessions: int | None = None, folds: int = 3, evaluation_sessions: int = 2,
                           validation_sessions: int = 2, data_mode: str = "UNKNOWN") -> dict:
     """Expanding-window validation restricted to the outer experiment's pre-test dates.
 
@@ -283,7 +296,7 @@ def walk_forward_evaluate(frame: pd.DataFrame, feature_columns: Sequence[str], h
     """
     if any(isinstance(v, bool) or int(v) != v or v < 1 for v in (folds, evaluation_sessions, validation_sessions)):
         raise ValueError("Fold counts and block lengths must be positive integers.")
-    outer = chronological_split(frame, horizon, embargo_sessions=embargo_sessions)
+    outer = chronological_split(frame, horizon, embargo_sessions=embargo_sessions, holdout_sessions=holdout_sessions)
     holdout = outer.metadata["date_assignment"]["test"]
     dates = sorted(str(day) for day in frame["session"].unique() if str(day) < holdout[0])
     results = []

@@ -22,7 +22,11 @@ class EngineConfig:
     timezone: str = "Asia/Kolkata"
     timestamp_convention: str = "bar_end"
 
+    holdout_sessions: int | None = None
+
     def __post_init__(self):
+        if self.holdout_sessions is not None and (type(self.holdout_sessions) is not int or self.holdout_sessions < 1):
+            raise ValueError("holdout_sessions must be a positive integer or null")
         if (not self.symbols or len(set(self.symbols)) != len(self.symbols) or
             any(not isinstance(s, str) or not s.strip() or s != s.strip() for s in self.symbols)):
             raise ValueError("symbols must be unique and nonempty")

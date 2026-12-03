@@ -1,0 +1,6 @@
+{
+  "horizons": [5],
+  "holdout_sessions": 60,
+  "movement_threshold_bps": 5.0,
+  "bootstrap_samples": 2000
+}

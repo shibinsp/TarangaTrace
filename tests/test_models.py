@@ -149,3 +149,27 @@ def test_walk_forward_excludes_final_holdout_and_has_disjoint_evaluation_dates()
         assert dates["train"][-1] < dates["validation"][0] < dates["evaluation"][0]
         assigned = {day for date_block in dates.values() for day in date_block}
         assert assigned.isdisjoint(result["excluded_final_holdout_dates"])
+
+
+def test_fixed_holdout_shared_by_walk_forward_and_final_scoring():
+    frame = prepared_data(sessions=32)
+    expected = sorted(frame.session.unique())[-9:]
+    result = train_and_evaluate(frame, ["feature", "ret_1"], holdout_sessions=9,
+                                confidence_threshold=1.0, bootstrap_samples=10)
+    folds = walk_forward_evaluate(frame, ["feature", "ret_1"], holdout_sessions=9)
+    assert result.report["split"]["date_assignment"]["test"] == expected
+    assert folds["excluded_final_holdout_dates"] == expected
+    assert result.report["directional_signals"] == {
+        "calls": 0, "correct": 0, "eligible": len(result.predictions), "coverage": 0, "hit_rate": None}
+    with pytest.raises(ValueError, match="Insufficient sessions"):
+        chronological_split(frame, 5, holdout_sessions=60)
+
+
+def test_accuracy_gain_uses_best_baseline_in_each_paired_draw():
+    from tarangatrace.models import session_bootstrap
+
+    # Each baseline wins on a different day. The selected model is correct every time.
+    intervals = session_bootstrap(["UP", "UP"], [[0, 0, 1]] * 2, ["a", "b"],
+                                  baseline_predictions={"a": [2, 0], "b": [0, 2]},
+                                  samples=200, min_sessions=2)["intervals"]
+    assert intervals["accuracy_gain_over_best_baseline"] == {"lower": 0, "upper": 0.5}

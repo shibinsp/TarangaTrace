@@ -40,6 +40,15 @@ Whether 90% is achievable on real bars is unknown. The proposed first experiment
 | 4. Score the frozen forecast | Record the data hash, features, settings and model version. Score the reserved dates once. Publish correct/total, the class distribution, balanced accuracy, directional recall and baseline scores. Estimate a 95% interval for accuracy and for improvement over the strongest baseline by resampling whole sessions jointly across stocks. |
 | 5. Confirm prospectively | Log timestamped forecasts with the frozen model during the next 60 paper sessions, then score them after outcomes arrive. Report the historical and forward results separately. A revision after seeing either result starts a new experiment with fresh evaluation dates. |
 
+Run the historical evaluation with the five-minute research preset after setting aside your development data and freezing the experiment settings:
+
+```bash
+.venv/bin/python main.py --config config/accuracy_research.json run \
+  --csv bars.csv --calendar calendar.csv --provenance provenance.json
+```
+
+The preset reserves the latest 60 shared sessions and uses 2,000 whole-session bootstrap samples. Each sample compares the selected forecast with the highest accuracy among majority, frequency, persistence and no-change forecasts on the same rows. Read the paired gain interval and directional call counts under **Model comparison** or in `evaluation_5m.json`. The same page compares logistic regression with and without relative volatility on identical validation bars. The candidate divides ten-bar volatility by its mean at the same stock and minute across up to 20 earlier observations, requiring at least five. This diagnostic does not change model selection. The historical command scores its holdout on each run. Use an export ending before the reserved dates for exploratory runs. The forward paper period requires separately logged forecasts.
+
 **Proposed success rule.** Claim support for 90% only if the lower endpoint of the accuracy interval reaches 90% and the lower endpoint for improvement over baseline exceeds zero, on both the reserved and forward periods. If the rule fails, publish the measured result and revisit the errors on development dates. The session counts and gates above are proposed research settings.
 
 **If the goal is 90% correct buy/sell calls**, track that as a separate experiment. Directional hit rate is correct UP/DOWN calls divided by all issued UP/DOWN calls, including misses whose outcome was FLAT. Coverage is issued calls divided by all eligible bars. Before testing, choose a minimum useful coverage and minimum call count, then tune the confidence threshold on validation dates only. Publish both counts, separate UP and DOWN results, and simulated returns after costs. Zero calls gives an undefined hit rate.

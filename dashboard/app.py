@@ -163,6 +163,23 @@ elif page == "Model comparison":
                "brier_multiclass", "coverage", "abstention_rate"]
     frame = pd.DataFrame(evaluation["test"]).T
     st.dataframe(frame[[col for col in columns if col in frame]])
+    signals = evaluation.get("directional_signals")
+    if signals:
+        st.subheader("Directional calls")
+        st.write(f"{signals['calls']:,} of {signals['eligible']:,} eligible forecasts issued UP or DOWN "
+                 f"({signals['coverage']:.1%} coverage).")
+        if signals["calls"]:
+            st.write(f"{signals['correct']:,} correct ({signals['hit_rate']:.1%} hit rate).")
+        else:
+            st.caption("No directional calls were issued. Hit rate is undefined.")
+    intervals = evaluation["bootstrap"].get("intervals") or {}
+    gain = intervals.get("accuracy_gain_over_best_baseline")
+    if gain:
+        accuracy = intervals["accuracy"]
+        st.write(f"Held-out accuracy {evaluation['selected_test']['accuracy']:.2%} "
+                 f"(95% session-bootstrap interval {accuracy['lower']:.2%} to {accuracy['upper']:.2%}).")
+        st.write(f"Accuracy gain over the strongest baseline, 95% session-bootstrap interval: "
+                 f"{100 * gain['lower']:.2f} to {100 * gain['upper']:.2f} percentage points.")
     st.json(evaluation["bootstrap"], expanded=False)
     st.json(evaluation["split"], expanded=False)
     if "regimes" in evaluation:
@@ -175,6 +192,10 @@ elif page == "Model comparison":
     if diagnostics and diagnostics["status"] == "computed":
         st.subheader("Pre-holdout diagnostics")
         st.caption(diagnostics["interpretation"])
+        experiment = diagnostics.get("relative_volatility_experiment", {})
+        if experiment.get("status") == "computed":
+            st.write(f"Time-of-day volatility experiment · {experiment['validation_rows']:,} validation bars")
+            st.dataframe(pd.DataFrame({k: experiment[k] for k in ("reference", "candidate")}).T)
         st.dataframe(pd.DataFrame.from_dict(diagnostics["ablations"], orient="index"))
         st.write({"full_feature_validation_log_loss": diagnostics["full_feature_validation_log_loss"],
                   "randomized_label_median_log_loss": diagnostics["negative_control"]["median_validation_log_loss"],

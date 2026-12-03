@@ -44,9 +44,32 @@ def _three_class_probabilities(model, validation, columns):
     return probabilities / probabilities.sum(axis=1, keepdims=True)
 
 
+def _volatility_experiment(train, validation, columns, label, seed):
+    """Compare on identical rows using only earlier dates at the same stock/minute."""
+    if "volatility_10" not in columns:
+        return {"status": "volatility feature unavailable"}
+    data = pd.concat([train.assign(development_train=True), validation.assign(development_train=False)],
+                     ignore_index=True).sort_values(["timestamp", "symbol"])
+    minute = data.timestamp.dt.hour * 60 + data.timestamp.dt.minute
+    grouped = data.groupby([data.symbol, minute])["volatility_10"]
+    prior = grouped.transform(lambda values: values.shift().rolling(20, min_periods=5).mean())
+    data["relative_volatility"] = data.volatility_10 / prior.where(prior > 0)
+    usable = data[np.isfinite(data.relative_volatility)]
+    fit = usable[usable.development_train]
+    score = usable[~usable.development_train]
+    result = {"training_rows": len(fit), "validation_rows": len(score)}
+    if fit[label].nunique() < 2 or score.empty:
+        return {**result, "status": "insufficient comparable rows"}
+    for name, inputs in (("reference", columns), ("candidate", (*columns, "relative_volatility"))):
+        model = _fit_logistic(fit, inputs, fit[label], seed)
+        metrics = metric_summary(score[label], _three_class_probabilities(model, score, inputs))
+        result[name] = {key: metrics[key] for key in ("accuracy", "balanced_accuracy", "log_loss")}
+    return {**result, "status": "computed"}
+
+
 def validation_diagnostics(frame: pd.DataFrame, feature_columns: Sequence[str], horizon: int,
                            *, seed: int = 42, embargo_sessions: int = 1,
-                           permutations: int = 20) -> dict:
+                           holdout_sessions: int | None = None, permutations: int = 20) -> dict:
     """Report same-row validation ablations and training-label permutation controls.
 
     Permutations occur within each training symbol/session, preserving each
@@ -62,7 +85,7 @@ def validation_diagnostics(frame: pd.DataFrame, feature_columns: Sequence[str], 
     missing = set(feature_columns) - set(frame.columns)
     if missing:
         raise ValueError(f"Missing diagnostic features: {sorted(missing)}")
-    split = chronological_split(frame, horizon, embargo_sessions=embargo_sessions)
+    split = chronological_split(frame, horizon, embargo_sessions=embargo_sessions, holdout_sessions=holdout_sessions)
     train = _eligible(split.train, feature_columns)
     validation = _eligible(split.validation, feature_columns)
     if train.empty or validation.empty:
@@ -110,6 +133,7 @@ def validation_diagnostics(frame: pd.DataFrame, feature_columns: Sequence[str], 
         "validation_dates": split.metadata["date_assignment"]["validation"],
         "final_test_dates_excluded": split.metadata["date_assignment"]["test"],
         "full_feature_validation_log_loss": reference_loss,
+        "relative_volatility_experiment": _volatility_experiment(train, validation, columns, label, seed),
         "ablations": ablations,
         "negative_control": {
             "method": "within-symbol/session training-label permutation; validation labels unchanged",

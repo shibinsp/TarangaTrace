@@ -51,3 +51,17 @@ def test_diagnostics_reject_future_features_and_invalid_permutation_count():
         validation_diagnostics(data, ["y_1"], 1)
     with pytest.raises(ValueError, match="nonnegative integer"):
         validation_diagnostics(data, ["ret_1", "x"], 1, permutations=True)
+
+
+def test_relative_volatility_experiment_uses_only_development_dates():
+    data = fixture()
+    data["volatility_10"] = data.ret_1.abs()
+    features = ["ret_1", "volatility_10"]
+    options = {"permutations": 0, "holdout_sessions": 2, "embargo_sessions": 0}
+    original = validation_diagnostics(data, features, 1, **options)
+    experiment = original["relative_volatility_experiment"]
+    assert experiment["status"] == "computed"
+    assert experiment["validation_rows"] == original["validation_rows"]
+    assert experiment["training_rows"] == original["train_rows"] - 5 * 24
+    data.loc[data.session.isin(original["final_test_dates_excluded"]), "volatility_10"] = 999
+    assert validation_diagnostics(data, features, 1, **options) == original

@@ -113,7 +113,8 @@ def run_experiment(csv_path, *, provenance, approved_sessions, workspace=".", co
             report["outstanding"].insert(0, "Fewer than the configured minimum shared historical sessions")
         for horizon in config.horizons:
             LOGGER.info("train_and_evaluate", extra={"horizon": horizon})
-            split = chronological_split(features, horizon, embargo_sessions=config.embargo_sessions)
+            split = chronological_split(features, horizon, embargo_sessions=config.embargo_sessions,
+                                        holdout_sessions=config.holdout_sessions)
             pattern = PatternEngine(seed=config.seed).fit(split.train)
             prepared = features.copy()
             prepared["detected_pattern"] = pattern.predict(prepared)
@@ -121,7 +122,7 @@ def run_experiment(csv_path, *, provenance, approved_sessions, workspace=".", co
             diagnostic = validation_diagnostics(
                 prepared, FEATURE_COLUMNS, horizon, seed=config.seed,
                 embargo_sessions=config.embargo_sessions,
-                permutations=config.diagnostic_permutations)
+                holdout_sessions=config.holdout_sessions, permutations=config.diagnostic_permutations)
             report["validation_diagnostics"][str(horizon)] = diagnostic
             write_json(run_dir / f"validation_diagnostics_{horizon}m.json", diagnostic)
 
@@ -139,14 +140,14 @@ def run_experiment(csv_path, *, provenance, approved_sessions, workspace=".", co
                                         seed=config.seed, confidence_threshold=config.confidence_threshold,
                                         movement_threshold_bps=config.movement_threshold_bps,
                                         embargo_sessions=config.embargo_sessions,
-                                        bootstrap_samples=config.bootstrap_samples, data_mode=mode,
+                                        holdout_sessions=config.holdout_sessions, bootstrap_samples=config.bootstrap_samples, data_mode=mode,
                                         freeze_callback=freeze)
             report["walk_forward"] = report.get("walk_forward", {})
             report["walk_forward"][str(horizon)] = walk_forward_evaluate(
                 prepared, FEATURE_COLUMNS, horizon=horizon, seed=config.seed,
                 confidence_threshold=config.confidence_threshold,
                 movement_threshold_bps=config.movement_threshold_bps,
-                embargo_sessions=config.embargo_sessions, data_mode=mode)
+                holdout_sessions=config.holdout_sessions, embargo_sessions=config.embargo_sessions, data_mode=mode)
             result.report["regimes"] = evaluate_regimes(
                 split.train, prepared, result.predictions, config.confidence_threshold)
             result.predictions["prediction_context"] = "HISTORICAL_REPLAY"

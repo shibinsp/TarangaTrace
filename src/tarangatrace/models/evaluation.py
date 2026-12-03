@@ -57,7 +57,7 @@ def metric_summary(labels, probabilities, confidence_threshold: float = 0.55) ->
 
 
 def session_bootstrap(labels, probabilities, sessions, *, seed=42, samples=200,
-                      comparator_probabilities=None, min_sessions=5) -> dict:
+                      comparator_probabilities=None, baseline_predictions=None, min_sessions=5) -> dict:
     """Resample whole dates, retaining same-date observations across every symbol.
 
     Intervals describe this held-out sample, not live trading feasibility. Five blocks
@@ -77,17 +77,24 @@ def session_bootstrap(labels, probabilities, sessions, *, seed=42, samples=200,
     if comparator_probabilities is not None:
         cp = np.asarray(comparator_probabilities)
         comparison = -np.log(np.clip(cp[np.arange(len(y)), truth], 1e-15, 1)) - loss
-    groups = [np.flatnonzero(dates == date) for date in unique]
-    rng = np.random.default_rng(seed)
-    results = {"accuracy": [], "log_loss": []}
+    # All metrics are row-weighted. Aggregate once per date so longer research
+    # runs can resample paired stock/session observations without copying bars.
+    day = np.searchsorted(unique, dates)
+    sizes = np.bincount(day)
+    totals = {"accuracy": np.bincount(day, weights=correct),
+              "log_loss": np.bincount(day, weights=loss)}
     if comparison is not None:
-        results["log_loss_improvement_over_frequency"] = []
-    for _ in range(samples):
-        rows = np.concatenate([groups[i] for i in rng.integers(0, len(groups), len(groups))])
-        results["accuracy"].append(float(correct[rows].mean()))
-        results["log_loss"].append(float(loss[rows].mean()))
-        if comparison is not None:
-            results["log_loss_improvement_over_frequency"].append(float(comparison[rows].mean()))
+        totals["log_loss_improvement_over_frequency"] = np.bincount(day, weights=comparison)
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, len(unique), size=(samples, len(unique)))
+    observations = sizes[draws].sum(axis=1)
+    results = {name: counts[draws].sum(axis=1) / observations for name, counts in totals.items()}
+    if baseline_predictions:
+        baseline_scores = []
+        for predicted in baseline_predictions.values():
+            hits = np.bincount(day, weights=np.asarray(predicted) == truth)
+            baseline_scores.append(hits[draws].sum(axis=1) / observations)
+        results["accuracy_gain_over_best_baseline"] = results["accuracy"] - np.max(baseline_scores, axis=0)
     return {"status": "computed", "session_blocks": len(unique), "samples": samples, "seed": seed,
             "method": "95% percentile trading-session block bootstrap; stocks share date blocks",
             "caution": "Few dates, serial dependence and regime changes can make intervals unstable.",
