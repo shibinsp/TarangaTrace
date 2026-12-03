@@ -28,6 +28,22 @@ The demo creates synthetic business dates and Gaussian random-walk prices. Its d
 
 The one-minute model scored 56.69% by predicting FLAT every time. At five minutes the model gained 0.16 percentage points in accuracy over the baseline, but its test log loss was slightly worse (1.08766 versus 1.08685, lower is better). Neither horizon issued an UP or DOWN signal after the decision rules ran, so the directional-signal hit rate is undefined. These results establish no trading edge.
 
+### Research plan for a 90% accuracy target
+
+Whether 90% is achievable on real bars is unknown. The proposed first experiment targets **five-minute, three-class forecast accuracy across every eligible bar** for RELIANCE, INFY and HDFCBANK. Five minutes gives one primary result to evaluate. Report the one-minute horizon separately. Keep the existing 5 basis point movement threshold fixed throughout the experiment.
+
+| Stage | Work and decision |
+| --- | --- |
+| 1. Establish a real-data baseline | Obtain authorized one-minute bars, the session calendar and provenance described below. Aim for a year of shared sessions and reserve the newest 60 sessions before exploring outcomes. Validate the bars and spot-check labels against source closes at the forecast and target times. |
+| 2. Find repeatable errors | On earlier dates, run chronological walk-forward evaluations with the session embargo. Compare class-frequency, always-FLAT and logistic predictions on identical rows. Inspect the confusion matrix and UP/DOWN recall by stock, time of day and volatility. Pick one repeated error to investigate. |
+| 3. Test a specific improvement | For example, if the model repeatedly calls volatile bars FLAT, compare the baseline with a version that adds trailing volatility relative to the same time of day in prior sessions. Build features using only information available at forecast time. Test one change at a time, record failed experiments, and retain changes only when gains recur across validation windows. Run the existing shuffled-label and feature-removal checks before freezing the model. |
+| 4. Score the frozen forecast | Record the data hash, features, settings and model version. Score the reserved dates once. Publish correct/total, the class distribution, balanced accuracy, directional recall and baseline scores. Estimate a 95% interval for accuracy and for improvement over the strongest baseline by resampling whole sessions jointly across stocks. |
+| 5. Confirm prospectively | Log timestamped forecasts with the frozen model during the next 60 paper sessions, then score them after outcomes arrive. Report the historical and forward results separately. A revision after seeing either result starts a new experiment with fresh evaluation dates. |
+
+**Proposed success rule.** Claim support for 90% only if the lower endpoint of the accuracy interval reaches 90% and the lower endpoint for improvement over baseline exceeds zero, on both the reserved and forward periods. If the rule fails, publish the measured result and revisit the errors on development dates. The session counts and gates above are proposed research settings.
+
+**If the goal is 90% correct buy/sell calls**, track that as a separate experiment. Directional hit rate is correct UP/DOWN calls divided by all issued UP/DOWN calls, including misses whose outcome was FLAT. Coverage is issued calls divided by all eligible bars. Before testing, choose a minimum useful coverage and minimum call count, then tune the confidence threshold on validation dates only. Publish both counts, separate UP and DOWN results, and simulated returns after costs. Zero calls gives an undefined hit rate.
+
 ### Verify a run yourself
 
 1. Run the demo above, or use the historical-data commands below. Use the run directory printed by the command. Audit a trusted local run with `.venv/bin/python main.py audit --run-dir "$RUN_DIR"` after setting `RUN_DIR` to that directory.
