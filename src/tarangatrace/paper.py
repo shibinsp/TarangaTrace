@@ -1,0 +1,161 @@
+"""Forward five-minute forecasts for a trusted, completed local BAR run."""
+import json
+import sqlite3
+from contextlib import closing
+
+import joblib
+import numpy as np
+import pandas as pd
+
+from .config import EngineConfig
+from .features import add_targets, build_features
+from .models import CLASS_ORDER, metric_summary, session_bootstrap
+from .models.engine import MODEL_NAMES
+from .validation import validate_bars
+
+
+def _now():
+    return pd.Timestamp.now(tz="Asia/Kolkata")
+
+
+def _setup(run, calendar):
+    report = json.loads((run / "report.json").read_text())
+    status = json.loads((run / "status.json").read_text())
+    if (status["status"] != "COMPLETED" or report["data_mode"] != "BAR"
+            or report["artifact_audit"]["status"] != "PASS" or "5" not in report["horizons"]):
+        raise ValueError("Use a completed, audited five-minute BAR run.")
+    config = EngineConfig.load(run / "config.json")
+    evaluation = report["horizons"]["5"]
+    model = joblib.load(run / "model_5m.joblib")
+    if model.data_mode != "BAR" or model.horizon != 5 or model.fingerprint != evaluation["model_version"]:
+        raise ValueError("Frozen model differs from the historical run.")
+    dates = sorted(calendar)
+    if any(pd.Timestamp(day).strftime("%Y-%m-%d") != day for day in dates):
+        raise ValueError("Calendar dates must be ISO YYYY-MM-DD.")
+    if len(dates) != 60 or len(set(dates)) != 60 or dates[0] <= max(evaluation["split"]["date_assignment"]["test"]):
+        raise ValueError("Supply 60 distinct approved sessions after the historical holdout.")
+    return config, model, dates, evaluation
+
+
+def _journal(run, dates, model):
+    db = sqlite3.connect(run / "paper_5m.sqlite")
+    try:
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS plan (id INTEGER PRIMARY KEY, dates TEXT, version TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS batches (stamp TEXT PRIMARY KEY, recorded TEXT, forecasts TEXT)")
+            plan = (json.dumps(dates), model.fingerprint)
+            db.execute("INSERT OR IGNORE INTO plan VALUES (1, ?, ?)", plan)
+            if db.execute("SELECT dates, version FROM plan WHERE id=1").fetchone() != plan:
+                raise ValueError("The paper calendar and model are fixed at the first recording.")
+        return db
+    except Exception:
+        db.close()
+        raise
+
+
+def record(run, csv, calendar):
+    config, model, dates, _ = _setup(run, calendar)
+    now = _now()
+    day = now.strftime("%Y-%m-%d")
+    if day not in dates:
+        raise ValueError("Today is outside the approved paper calendar.")
+    bars = validate_bars(pd.read_csv(csv), symbols=config.symbols, approved_sessions=[day],
+                         require_full_sessions=False).frame
+    stamp = now.floor("min")
+    expected = pd.date_range(stamp.replace(hour=9, minute=16), stamp, freq="min")
+    if stamp + pd.Timedelta(minutes=5) > now.normalize() + pd.Timedelta(hours=15, minutes=30):
+        raise ValueError("Five-minute target falls after session close.")
+    for _, group in bars.groupby("symbol"):
+        if not expected.equals(pd.DatetimeIndex(group.timestamp)):
+            raise ValueError("Provide every completed minute from 09:16 through the current minute.")
+    latest = build_features(bars).groupby("symbol").tail(1)
+    if not latest.feature_ready.all():
+        raise ValueError("Wait for the feature warm-up to complete.")
+    forecasts = model.predict(latest)
+    payload = forecasts[["symbol", "current_price", "predicted_direction", "direction",
+                         "p_down", "p_flat", "p_up"]].to_json(orient="records", double_precision=15)
+    with closing(_journal(run, dates, model)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        recorded = _now()
+        if recorded.floor("min") != stamp:
+            raise ValueError("Minute changed during processing. Refresh the input.")
+        db.execute("INSERT OR IGNORE INTO batches VALUES (?, ?, ?)",
+                   (stamp.isoformat(), recorded.isoformat(), payload))
+        saved, original = db.execute("SELECT recorded, forecasts FROM batches WHERE stamp=?",
+                                     (stamp.isoformat(),)).fetchone()
+        if original != payload:
+            raise ValueError("A different forecast already exists for this minute.")
+    return {"timestamp": stamp.isoformat(), "recorded": saved, "forecasts": json.loads(original)}
+
+
+def _target_status(historical, forward, summary, config):
+    if summary["completed_sessions"] < 60:
+        return "IN_PROGRESS"
+    if summary["missed"] or not summary["eligible"]:
+        return "INCOMPLETE_RECORDING"
+    if (config.holdout_sessions != 60 or config.movement_threshold_bps != 5
+            or set(config.symbols) != set(EngineConfig().symbols)):
+        return "OUTSIDE_RESEARCH_PLAN"
+    for result in (historical, forward):
+        intervals = result.get("intervals") or {}
+        if (result.get("session_blocks") != 60 or result.get("samples", 0) < 2000
+                or "accuracy_gain_over_best_baseline" not in intervals or "accuracy" not in intervals):
+            return "INSUFFICIENT_EVIDENCE"
+    for result in (historical, forward):
+        intervals = result["intervals"]
+        if intervals["accuracy"]["lower"] < 0.90 or intervals["accuracy_gain_over_best_baseline"]["lower"] <= 0:
+            return "TARGET_MISSED"
+    return "NUMERICAL_CRITERIA_MET"
+
+
+def score(run, csv, calendar):
+    config, model, dates, historical = _setup(run, calendar)
+    now = _now()
+    completed = [day for day in dates if pd.Timestamp(f"{day} 15:30", tz=now.tz) <= now]
+    if not completed or not (run / "paper_5m.sqlite").exists():
+        raise ValueError("Scoring requires recorded forecasts and a completed paper session.")
+    bars = validate_bars(pd.read_csv(csv), symbols=config.symbols, approved_sessions=completed).frame
+    features = add_targets(build_features(bars), (5,), model.movement_threshold_bps)
+    eligible = features[features.feature_ready & features.y_5.notna()]
+    rows = []
+    with closing(_journal(run, dates, model)) as db:
+        for stamp, recorded, payload in db.execute("SELECT stamp, recorded, forecasts FROM batches ORDER BY stamp"):
+            ts = pd.Timestamp(stamp)
+            if ts.strftime("%Y-%m-%d") not in completed:
+                continue
+            if pd.Timestamp(recorded).floor("min") != ts:
+                raise ValueError("Invalid forecast recording time.")
+            rows.extend(dict(row, timestamp=ts) for row in json.loads(payload))
+    summary = {"model_version": model.fingerprint, "completed_sessions": len(completed),
+               "eligible": len(eligible), "recorded": len(rows), "missed": len(eligible) - len(rows)}
+    summary["recording_coverage"] = len(rows) / len(eligible) if len(eligible) else None
+    if not rows:
+        return {**summary, "accuracy": None,
+                "target_status": _target_status(historical["bootstrap"], {}, summary, config)}
+    recorded = pd.DataFrame(rows)
+    recorded["timestamp"] = recorded.timestamp.dt.tz_convert("Asia/Kolkata")
+    matched = recorded.merge(eligible, on=["symbol", "timestamp"], validate="one_to_one")
+    if len(matched) != len(rows) or not np.allclose(matched.current_price, matched.close, rtol=1e-12):
+        raise ValueError("Recorded forecasts disagree with the completed bars.")
+    probs = matched[["p_down", "p_flat", "p_up"]].to_numpy()
+    replay = model.predict(matched)
+    for column in ("direction", "predicted_direction"):
+        if not np.array_equal(matched[column], replay[column]):
+            raise ValueError("Recorded directions disagree with the frozen model replay.")
+    if not np.allclose(probs, replay[["p_down", "p_flat", "p_up"]], atol=1e-12, rtol=1e-10):
+        raise ValueError("Recorded probabilities disagree with the frozen model replay.")
+    labels = matched.y_5.to_numpy()
+    metrics = metric_summary(labels, probs, model.confidence_threshold)
+    baselines = {name: model.probabilities(matched, name).argmax(axis=1)
+                 for name in MODEL_NAMES if name != "logistic_regression"}
+    intervals = session_bootstrap(labels, probs, matched.session, seed=config.seed,
+                                  samples=config.bootstrap_samples, baseline_predictions=baselines)
+    calls = matched.direction.isin(["UP", "DOWN"])
+    summary["target_status"] = _target_status(historical["bootstrap"], intervals, summary, config)
+    summary["historical_intervals"] = historical["bootstrap"].get("intervals")
+    return {**summary, "accuracy": metrics["accuracy"], "balanced_accuracy": metrics["balanced_accuracy"],
+            "baseline_accuracy": {name: float((np.array(CLASS_ORDER)[pred] == labels).mean())
+                                  for name, pred in baselines.items()},
+            "directional_calls": int(calls.sum()),
+            "directional_hit_rate": float((matched.direction[calls] == labels[calls]).mean()) if calls.any() else None,
+            "bootstrap": intervals}

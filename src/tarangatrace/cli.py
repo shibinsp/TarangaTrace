@@ -2,11 +2,13 @@
 import argparse
 import json
 import logging
+import sqlite3
 import sys
 from pathlib import Path
 
 import pandas as pd
 
+from . import paper
 from .config import EngineConfig
 from .ingestion.csv_source import read_calendar, read_provenance
 from .pipeline import run_demo, run_experiment
@@ -31,6 +33,11 @@ def main(argv=None):
     demo.add_argument("--sessions", type=int, default=30)
     audit = sub.add_parser("audit", help="Recheck a trusted local run's saved artifacts")
     audit.add_argument("--run-dir", type=Path, required=True)
+    for name in ("paper-record", "paper-score"):
+        paper_command = sub.add_parser(name, help="Record or evaluate forward five-minute forecasts")
+        paper_command.add_argument("--run-dir", type=Path, required=True)
+        paper_command.add_argument("--csv", type=Path, required=True)
+        paper_command.add_argument("--calendar", type=Path, required=True)
     for name in ("run", "validate"):
         command = sub.add_parser(name, help="Research run" if name == "run" else "Validate a canonical CSV")
         command.add_argument("--csv", type=Path, required=True)
@@ -51,6 +58,9 @@ def main(argv=None):
             result = run_experiment(args.csv, provenance=read_provenance(args.provenance),
                                     approved_sessions=read_calendar(args.calendar),
                                     workspace=args.workspace, config=config)
+        elif args.command in ("paper-record", "paper-score"):
+            action = paper.record if args.command == "paper-record" else paper.score
+            result = action(args.run_dir, args.csv, read_calendar(args.calendar))
         elif args.command == "audit":
             result = audit_run(args.run_dir)
             if result["status"] != "PASS":
@@ -59,7 +69,7 @@ def main(argv=None):
             result = validate_bars(pd.read_csv(args.csv), symbols=config.symbols,
                                     approved_sessions=read_calendar(args.calendar)).report
         print(json.dumps({"status": "OK", "result": str(result) if isinstance(result, Path) else result}, indent=2))
-    except (ValueError, OSError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         print(json.dumps({"status": "ERROR", "error": str(exc)}), file=sys.stderr)
         raise SystemExit(2) from exc
 
