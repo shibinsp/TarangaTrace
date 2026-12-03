@@ -2,6 +2,8 @@
 import numpy as np
 import pandas as pd
 
+from ..movement import movement_sign
+
 FEATURE_COLUMNS = [
     "ret_1", "ret_5", "acceleration", "volatility_10", "volume_ratio", "range_ratio",
     "body_ratio", "upper_wick_ratio", "lower_wick_ratio", "ema_10_distance",
@@ -77,8 +79,9 @@ def add_targets(features, horizons=(1, 5), threshold_bps=5.0):
         change = (future / df.close - 1).where(valid)
         label = pd.Series(pd.NA, index=df.index, dtype="string")
         label.loc[valid] = "FLAT"
-        label.loc[valid & (change > threshold_bps / 10000)] = "UP"
-        label.loc[valid & (change < -threshold_bps / 10000)] = "DOWN"
+        sign = movement_sign(change, threshold_bps)
+        label.loc[valid & (sign > 0)] = "UP"
+        label.loc[valid & (sign < 0)] = "DOWN"
         df[f"y_{horizon}"] = label
         df[f"future_return_{horizon}"] = change
         df[f"target_time_{horizon}"] = target_time.where(valid)

@@ -70,9 +70,9 @@ selected = st.sidebar.selectbox("Saved experiment", runs, key="experiment", form
 report = json.loads(selected.read_text())
 run_dir = selected.parent
 if report["data_mode"] == "SYNTHETIC":
-    st.warning("SYNTHETIC SOFTWARE DEMONSTRATION · Artificial prices and dates. No evidence of market predictability or profitability.")
+    st.warning("Paper-money backtest · This sample uses generated prices and dates.")
 else:
-    st.info("HISTORICAL RESEARCH · These results are incomplete empirical validation, not live forecasts.")
+    st.info("Paper-money backtest · Historical prices from the imported dataset.")
 st.caption(f"Dataset SHA-256: {report['dataset_sha256']} · Engine {report['engine_version']}")
 st.sidebar.write(f"Status: {report['research_status']}")
 page = st.sidebar.radio("Inspect", ["Overview", "Candles", "Market decoder", "Patterns", "Predictions",
@@ -92,7 +92,23 @@ if page == "Overview":
     a.metric("Shared sessions", report["sessions"])
     b.metric("Validated bars", f"{report['rows']:,}")
     c.metric("Forecast horizons", ", ".join(report["horizons"]) + " min")
-    st.write("Saved runs preserve input hashes, chronological splits, frozen models, forecasts and execution ledgers.")
+    from tarangatrace.replay import replay_table
+
+    metadata = json.loads((run_dir / "manifest.json").read_text())["provenance"]
+    st.write(f"Price source · {metadata['source']}")
+    st.caption(f"Dataset · {bars.session.min()} through {bars.session.max()}")
+    test_dates = evaluation["split"]["date_assignment"]["test"]
+    st.subheader(f"{horizon}-minute replay")
+    st.caption(f"Held-out sessions · {test_dates[0]} through {test_dates[-1]}")
+    scenario = next(b for b in report["backtests"] if str(b["horizon_minutes"]) == horizon)
+    table = replay_table(run_dir, evaluation, scenario)
+    st.dataframe(table, hide_index=True)
+    st.caption(f"Lower log loss is better. The baseline uses training class frequencies. "
+               f"P&L uses ₹100,000 across all stocks, {scenario['cost_bps_per_side']:g} bps cost "
+               f"and {scenario['slippage_bps_per_side']:g} bps slippage per side, with "
+               f"{scenario['delay_bars']} bars of delay.")
+    st.download_button("Download replay comparison", table.to_csv(index=False),
+                       file_name=f"{report['data_mode']}_comparison_{horizon}m.csv", mime="text/csv")
     if "artifact_audit" in report:
         st.caption(f"Saved-artifact audit: {report['artifact_audit']['status']} "
                    f"· {report['artifact_audit']['checks_performed']} checks")
@@ -127,6 +143,12 @@ elif page in ("Predictions", "Prediction vs actual"):
         cols = ["timestamp", "horizon_minutes", "current_price", "p_up", "p_down", "p_flat",
                 "direction", "abstention_reason", "detected_pattern", "model_version", "data_quality_status"]
     else:
+        if len(predictions):
+            correct = predictions.predicted_direction.eq(predictions.actual_direction).sum()
+            flat = predictions.actual_direction.eq("FLAT").sum()
+            calls = predictions.direction.isin(["UP", "DOWN"]).sum()
+            st.write(f"Correct top-class forecasts: {correct}/{len(predictions)} · "
+                     f"Always-FLAT benchmark: {flat}/{len(predictions)} · Directional calls: {calls}")
         cols = ["timestamp", "target_timestamp", "predicted_direction", "direction", "actual_direction"]
     st.dataframe(predictions[cols], hide_index=True)
     if dates:
@@ -169,6 +191,13 @@ elif page == "Backtesting":
         format_func=lambda item: (f"{item['cost_bps_per_side']:g} bps cost per side · "
                                   f"{item['delay_bars']} bar delay"),
     )
+    capital = st.number_input("Starting paper balance (₹)", min_value=1.0, value=100000.0,
+                              step=1000.0, key="paper_capital")
+    net_pnl = capital * scenario["net_pnl_on_initial_capital"]
+    pnl_col, balance_col = st.columns(2)
+    pnl_col.metric("Simulated profit / loss", f"₹{net_pnl:,.2f}")
+    balance_col.metric("Ending paper balance", f"₹{capital + net_pnl:,.2f}")
+    st.caption("Balances scale the selected historical simulation using fixed allocations and fractional holdings.")
     predictions = pd.read_csv(run_dir / f"predictions_{horizon}m.csv",
                               usecols=["direction", "abstention_reason"])
     counts = predictions.direction.value_counts().reindex(["UP", "DOWN", "FLAT", "ABSTAIN"], fill_value=0)

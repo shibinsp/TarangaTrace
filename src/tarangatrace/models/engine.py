@@ -12,6 +12,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from ..movement import movement_sign
 from .evaluation import CLASS_ORDER, evaluate_groups, metric_summary, session_bootstrap
 
 MODEL_NAMES = ("majority", "frequency", "persistence", "no_change", "logistic_regression")
@@ -122,8 +123,7 @@ class FittedModel:
             indices = np.repeat(CLASS_ORDER.index("FLAT"), n)
         else:
             returns = frame["ret_1"].to_numpy(dtype=float)
-            threshold = self.movement_threshold_bps / 10000
-            indices = np.where(returns > threshold, 2, np.where(returns < -threshold, 0, 1))
+            indices = movement_sign(returns, self.movement_threshold_bps) + 1
         p = np.full((n, 3), 1e-12)
         p[np.arange(n), indices] = 1 - 2e-12
         return p

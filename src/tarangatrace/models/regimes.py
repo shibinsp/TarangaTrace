@@ -1,6 +1,7 @@
 """Describe held-out forecasts by conditions observable at forecast time."""
 import numpy as np
 
+from ..movement import movement_sign
 from .evaluation import metric_summary
 
 
@@ -14,8 +15,7 @@ def evaluate_regimes(training, features, predictions, confidence_threshold):
     if reference.empty:
         raise ValueError("Training volatility unavailable")
     cutoff = float(reference.quantile(0.9))
-    trend = np.select([view.ret_5 > 0.0005, view.ret_5 < -0.0005],
-                      ["rising", "falling"], default="sideways")
+    trend = np.array(["falling", "sideways", "rising"])[movement_sign(view.ret_5, 5) + 1]
     masks = {name: trend == name for name in ("rising", "falling", "sideways")}
     masks["high_volatility"] = view.volatility_10 > cutoff
     groups = {}
