@@ -17,6 +17,47 @@ uv pip install --python .venv/bin/python '.[dev,dashboard]'
 
 The demo creates synthetic business dates and Gaussian random-walk prices. Its date sequence is not an NSE holiday calendar. Run `main.py --help` for the CSV research and validation commands.
 
+## How accurate are the predictions?
+
+**Real-market accuracy is unverified.** The figures below come from the 30-session synthetic demo with seed 42, run `20261123T064810455399Z_4b04d43b`. They cover all three symbols on six held-out sessions. A forecast counts as correct when its highest-probability class (`predicted_direction`) matches the observed `UP`, `FLAT` or `DOWN` label (`actual_direction`).
+
+| Forecast horizon | Selected model | Correct / evaluated | Accuracy | Training-frequency baseline | Final signal |
+| --- | --- | ---: | ---: | ---: | --- |
+| 1 minute | Class frequency | 3,612 / 6,372 | 56.69% | 56.69% | FLAT on every row |
+| 5 minutes | Logistic regression | 2,357 / 6,300 | 37.41% | 37.25% | ABSTAIN on every row |
+
+The one-minute model scored 56.69% by predicting FLAT every time. At five minutes the model gained 0.16 percentage points in accuracy over the baseline, but its test log loss was slightly worse (1.08766 versus 1.08685, lower is better). Neither horizon issued an UP or DOWN signal after the decision rules ran, so the directional-signal hit rate is undefined. These results establish no trading edge.
+
+### Verify a run yourself
+
+1. Run the demo above, or use the historical-data commands below. Use the run directory printed by the command. Audit a trusted local run with `.venv/bin/python main.py audit --run-dir "$RUN_DIR"` after setting `RUN_DIR` to that directory.
+2. Recount the saved forecasts with the command below. It uses all held-out rows for forecast accuracy and counts actionable signals separately. In the dashboard, **Predictions** can show a narrower sample when you select a single stock or session.
+3. Compare each horizon with its training-frequency baseline in the evaluation JSON. Check class counts and log loss alongside accuracy. For a real-market estimate, repeat on authorized historical bars and report the symbols, held-out dates, sample size and signal coverage with the result.
+
+```bash
+RUN_DIR="/path/to/reports/runs/your-run"
+.venv/bin/python - "$RUN_DIR" <<'PYTHON'
+import csv
+import sys
+from pathlib import Path
+
+for path in sorted(Path(sys.argv[1]).glob("predictions_*m.csv")):
+    with path.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if rows:
+        correct = sum(r["predicted_direction"] == r["actual_direction"] for r in rows)
+        signals = sum(r["direction"] in {"UP", "DOWN"} for r in rows)
+        print(f"{path.name}: {correct}/{len(rows)} correct ({correct/len(rows):.2%}), "
+              f"{signals}/{len(rows)} directional signals")
+PYTHON
+```
+
+### Diagnose and fix a poor result
+
+- **If counts disagree**, check the run ID, horizon and dashboard filters first. Compare `predicted_direction` with `actual_direction` for forecast accuracy. Use `direction` to evaluate the final signal. If the artifact audit fails, correct the reported input or pipeline issue and generate a fresh run.
+- **If labels look wrong**, inspect a row's bar-end time, target timestamp and closing prices against the source bars. Check the Asia/Kolkata time zone, session boundary and configured label threshold. Correct any timestamp conversion or data gaps at import, then rerun validation.
+- **If one class dominates or most signals abstain**, inspect per-class outcomes and confidence on validation dates. Test feature or threshold changes there against the same baseline. Freeze the chosen settings before scoring on a fresh, untouched chronological period. Report forecast accuracy and directional coverage together.
+
 ## Inputs needed for real-market research
 
 Use locally exported, authorized one-minute OHLCV data for **RELIANCE, INFY and HDFCBANK**. At least 30 shared sessions are needed to create chronological splits; several months are better for uncertainty and regime analysis. Canonical columns are:
