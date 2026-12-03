@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import json
-import os
 import tempfile
 from datetime import date, timedelta
 from pathlib import Path
@@ -11,22 +10,9 @@ from urllib.parse import quote
 import pandas as pd
 import requests
 
+from tarangatrace.ingestion.upstox import INSTRUMENTS, candle_rows, read_token
+
 ROOT = Path(__file__).resolve().parents[1]
-INSTRUMENTS = {"RELIANCE": "INE002A01018", "INFY": "INE009A01021", "HDFCBANK": "INE040A01034"}
-TOKEN_NAME = "UPSTOX_ANALYTICS_TOKEN"
-
-
-def read_token():
-    token = os.environ.get(TOKEN_NAME)
-    path = ROOT / ".env"
-    if not token and path.exists():
-        for line in path.read_text().splitlines():
-            key, sep, value = line.partition("=")
-            if sep and key.strip() == TOKEN_NAME:
-                token = value.strip().strip("\"'")
-    if not token:
-        raise ValueError(f"Set {TOKEN_NAME} locally to fetch historical candles")
-    return token
 
 
 def fetch(start, end, token):
@@ -54,12 +40,7 @@ def fetch(start, end, token):
                 raise ValueError(f"Unexpected Upstox response for {symbol}")
             sources.append({"symbol": symbol, "url": url, "file": name,
                             "sha256": hashlib.sha256(raw).hexdigest()})
-            for stamp, opening, high, low, close, volume, _ in body["data"]["candles"]:
-                ts = pd.Timestamp(stamp)
-                if ts.tzinfo is None:
-                    raise ValueError("Expected a timestamp with an explicit timezone")
-                chunks.append((ts.tz_convert("Asia/Kolkata") + pd.Timedelta(minutes=1),
-                               symbol, opening, high, low, close, volume))
+            chunks.extend(candle_rows(body, symbol))
             day = last + timedelta(days=1)
     frame = pd.DataFrame(chunks, columns=["timestamp", "symbol", "open", "high", "low", "close", "volume"])
     if set(frame.symbol) != set(INSTRUMENTS) or frame.duplicated(["symbol", "timestamp"]).any():
@@ -75,6 +56,6 @@ if __name__ == "__main__":
     parser.add_argument("--end", required=True, type=date.fromisoformat)
     args = parser.parse_args()
     try:
-        print(fetch(args.start, args.end, read_token()))
+        print(fetch(args.start, args.end, read_token(ROOT)))
     except (ValueError, requests.RequestException) as error:
         parser.exit(1, f"{error}\n")

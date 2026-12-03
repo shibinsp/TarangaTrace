@@ -3,6 +3,7 @@ import json
 import logging
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from time import sleep
 
 import joblib
@@ -11,6 +12,7 @@ import pandas as pd
 
 from .config import EngineConfig
 from .features import add_targets, build_features
+from .ingestion import upstox
 from .models import CLASS_ORDER, metric_summary, session_bootstrap
 from .models.engine import MODEL_NAMES
 from .validation import validate_bars
@@ -68,8 +70,15 @@ def _record(run, csv, config, model, dates, now):
     day = now.strftime("%Y-%m-%d")
     if day not in dates:
         raise ValueError("Today is outside the approved paper calendar.")
+    if csv is None:
+        try:
+            snapshot = upstox.intraday(config.symbols, now, upstox.read_token(Path.cwd()))
+        except upstox.SnapshotUnavailable as exc:
+            raise FeedPending(str(exc)) from exc
     try:
-        bars = validate_bars(pd.read_csv(csv), symbols=config.symbols, approved_sessions=[day],
+        if csv is not None:
+            snapshot = pd.read_csv(csv)
+        bars = validate_bars(snapshot, symbols=config.symbols, approved_sessions=[day],
                              require_full_sessions=False).frame
     except (FileNotFoundError, ValueError) as exc:
         raise FeedPending(str(exc)) from exc
@@ -154,7 +163,7 @@ def watch(run, csv, calendar):
             if last_warning != minute:
                 logger.warning("Waiting for %s IST snapshot: %s", minute.strftime("%H:%M"), exc)
                 last_warning = minute
-            delay = 3
+            delay = 10 if csv is None else 3
         else:
             logger.info("Recorded %s IST", minute.strftime("%H:%M"))
             delay = 60

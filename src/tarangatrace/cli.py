@@ -1,4 +1,4 @@
-"""Local CLI. No automatic feed acquisition, remote writes or execution connectors."""
+"""Local research CLI with optional read-only Upstox candle imports."""
 import argparse
 import json
 import logging
@@ -37,7 +37,12 @@ def main(argv=None):
     for name in paper_actions:
         paper_command = sub.add_parser(name, help="Record or evaluate forward five-minute forecasts")
         paper_command.add_argument("--run-dir", type=Path, required=True)
-        paper_command.add_argument("--csv", type=Path, required=True)
+        if name == "paper-score":
+            paper_command.add_argument("--csv", type=Path, required=True)
+        else:
+            source = paper_command.add_mutually_exclusive_group(required=True)
+            source.add_argument("--csv", type=Path)
+            source.add_argument("--upstox", action="store_true", help="Fetch completed Upstox candles")
         paper_command.add_argument("--calendar", type=Path, required=True)
     for name in ("run", "validate"):
         command = sub.add_parser(name, help="Research run" if name == "run" else "Validate a canonical CSV")

@@ -7,11 +7,12 @@ import pytest
 from tarangatrace import paper
 from tarangatrace.cli import main
 from tarangatrace.config import EngineConfig
-from tarangatrace.ingestion import generate_bars
+from tarangatrace.ingestion import generate_bars, upstox
 from tarangatrace.pipeline import run_experiment
 
 
-def test_paper_record_and_score(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("provider", ["csv", "upstox"])
+def test_paper_record_and_score(tmp_path, monkeypatch, capsys, provider):
     config = EngineConfig(symbols=("INFY", "RELIANCE"), horizons=(5,), diagnostic_permutations=0,
                           bootstrap_samples=20, cost_bps_per_side=(5,), delay_bars=(0,))
     history = generate_bars(sessions=12, symbols=config.symbols)
@@ -55,9 +56,32 @@ def test_paper_record_and_score(tmp_path, monkeypatch, capsys):
             bars[bars.timestamp <= clock].to_csv(source, index=False)
 
     monkeypatch.setattr(paper, "sleep", advance)
-    main(["paper-watch", *args])
+    if provider == "upstox":
+        monkeypatch.setenv("UPSTOX_ANALYTICS_TOKEN", "fixture")
+        calls = []
+
+        def get(url, **kwargs):
+            calls.append(url)
+            assert kwargs["allow_redirects"] is False
+            if len(calls) == 1:
+                raise upstox.requests.Timeout()
+            symbol = next(key for key, isin in upstox.INSTRUMENTS.items() if isin in url)
+            rows = bars[bars.symbol == symbol].sort_values("timestamp", ascending=False)
+            candles = [[(r.timestamp - pd.Timedelta(minutes=1)).isoformat(), r.open, r.high,
+                        r.low, r.close, r.volume, 0] for r in rows.itertuples()]
+            response = upstox.requests.Response()
+            response.status_code = 200
+            response._content = json.dumps({"status": "success", "data": {"candles": candles}}).encode()
+            return response
+
+        monkeypatch.setattr(upstox.requests, "get", get)
+        main(["paper-watch", "--run-dir", str(run), "--upstox", "--calendar", str(calendar)])
+        assert len(calls) == 3
+        assert all("/intraday/NSE_EQ%7C" in url and url.endswith("/minutes/1") for url in calls)
+    else:
+        main(["paper-watch", *args])
     session = json.loads(capsys.readouterr().out)["result"]
-    assert waits == [3, 2, 60]
+    assert waits == ([3, 2, 60] if provider == "csv" else [5, 60])
     assert session["recorded_minutes"] == 2
     assert session["missed_minutes"] == 348
     assert session["missing"][0] == "09:37"
