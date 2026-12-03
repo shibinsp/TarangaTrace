@@ -10,12 +10,14 @@ from urllib.parse import quote
 import pandas as pd
 import requests
 
+from tarangatrace.ingestion.csv_source import read_calendar
 from tarangatrace.ingestion.upstox import INSTRUMENTS, candle_rows, read_token
+from tarangatrace.validation import validate_bars
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def fetch(start, end, token):
+def fetch(start, end, token, *, sessions=None):
     if end < start:
         raise ValueError("End date precedes start date")
     folder = ROOT / "data/raw"
@@ -45,17 +47,32 @@ def fetch(start, end, token):
     frame = pd.DataFrame(chunks, columns=["timestamp", "symbol", "open", "high", "low", "close", "volume"])
     if set(frame.symbol) != set(INSTRUMENTS) or frame.duplicated(["symbol", "timestamp"]).any():
         raise ValueError("Missing instrument coverage or duplicate candle timestamps")
-    frame.sort_values(["symbol", "timestamp"]).to_csv(output / "bars.csv", index=False)
     (output / "sources.json").write_text(json.dumps(sources, indent=2))
+    frame = frame.sort_values(["symbol", "timestamp"])
+    if sessions is not None:
+        checked = validate_bars(frame, symbols=INSTRUMENTS, approved_sessions=sessions)
+        (output / "data_quality.json").write_text(json.dumps(checked.report, indent=2))
+        pd.DataFrame({"session": sorted(sessions)}).to_csv(output / "calendar.csv", index=False)
+    frame.to_csv(output / "bars.csv", index=False)
     return output
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--start", required=True, type=date.fromisoformat)
-    parser.add_argument("--end", required=True, type=date.fromisoformat)
+    parser.add_argument("--start", type=date.fromisoformat)
+    parser.add_argument("--end", type=date.fromisoformat)
+    parser.add_argument("--calendar", type=Path, help="Derive the date range and validate every expected session")
     args = parser.parse_args()
     try:
-        print(fetch(args.start, args.end, read_token(ROOT)))
-    except (ValueError, requests.RequestException) as error:
+        sessions = None
+        if args.calendar:
+            if args.start or args.end:
+                parser.error("Choose --calendar or the --start and --end pair")
+            sessions = read_calendar(args.calendar)
+            dates = [date.fromisoformat(day) for day in sessions]
+            args.start, args.end = min(dates), max(dates)
+        elif not args.start or not args.end:
+            parser.error("Supply --calendar or both --start and --end")
+        print(fetch(args.start, args.end, read_token(ROOT), sessions=sessions))
+    except (ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")

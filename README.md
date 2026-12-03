@@ -132,7 +132,13 @@ See [the development plan](docs/DEVELOPMENT_PLAN.md), [user input checklist](doc
 
 For Upstox historical data, install the dependencies above and set
 `UPSTOX_ANALYTICS_TOKEN` in the local project .env or process environment.
-Run `.venv/bin/python scripts/fetch_upstox.py --start YYYY-MM-DD --end YYYY-MM-DD`
+The [sample regular-session calendar](config/nse_cm_2026_feb_oct.csv) covers February 2 through October 30, 2026. It uses weekdays excluding published [NSE capital market holidays](https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf). Review any special sessions or later exchange notices before using it for research. The importer checks each symbol against every expected date and writes `bars.csv` only after the full calendar passes.
+
+```bash
+.venv/bin/python scripts/fetch_upstox.py --calendar config/nse_cm_2026_feb_oct.csv
+```
+
+For a custom date range, run `.venv/bin/python scripts/fetch_upstox.py --start YYYY-MM-DD --end YYYY-MM-DD`
 with the dates of your authorized research period. Each download directory under
 `data/raw/` contains original responses, source hashes and a combined bars.csv.
 The importer shifts candle start timestamps forward one minute to label bar ends.
