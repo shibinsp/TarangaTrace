@@ -33,7 +33,8 @@ def main(argv=None):
     demo.add_argument("--sessions", type=int, default=30)
     audit = sub.add_parser("audit", help="Recheck a trusted local run's saved artifacts")
     audit.add_argument("--run-dir", type=Path, required=True)
-    for name in ("paper-record", "paper-score"):
+    paper_actions = {"paper-record": paper.record, "paper-score": paper.score, "paper-watch": paper.watch}
+    for name in paper_actions:
         paper_command = sub.add_parser(name, help="Record or evaluate forward five-minute forecasts")
         paper_command.add_argument("--run-dir", type=Path, required=True)
         paper_command.add_argument("--csv", type=Path, required=True)
@@ -58,8 +59,8 @@ def main(argv=None):
             result = run_experiment(args.csv, provenance=read_provenance(args.provenance),
                                     approved_sessions=read_calendar(args.calendar),
                                     workspace=args.workspace, config=config)
-        elif args.command in ("paper-record", "paper-score"):
-            action = paper.record if args.command == "paper-record" else paper.score
+        elif args.command in paper_actions:
+            action = paper_actions[args.command]
             result = action(args.run_dir, args.csv, read_calendar(args.calendar))
         elif args.command == "audit":
             result = audit_run(args.run_dir)

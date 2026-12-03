@@ -1,6 +1,7 @@
 """Read-only local report explorer. Run from the repository root."""
 import json
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -92,6 +93,25 @@ if page == "Overview":
     a.metric("Shared sessions", report["sessions"])
     b.metric("Validated bars", f"{report['rows']:,}")
     c.metric("Forecast horizons", ", ".join(report["horizons"]) + " min")
+    if (run_dir / "paper_5m.sqlite").exists() and "5" in report["horizons"]:
+        from tarangatrace.paper import session_progress
+
+        st.subheader("Forward paper recording · 5 minutes")
+        day = st.date_input("Session date (IST)", value=pd.Timestamp.now(tz="Asia/Kolkata").date())
+        st.button("Refresh recording status")
+        try:
+            progress = session_progress(run_dir, day.isoformat(), report["horizons"]["5"]["model_version"])
+        except (ValueError, sqlite3.Error) as exc:
+            st.info(str(exc))
+        else:
+            st.write(f"{progress['recorded_minutes']} of 350 minutes recorded · "
+                     f"{progress['missed_minutes']} missed")
+            if progress["missing"]:
+                with st.expander("Missed minutes (IST)"):
+                    st.write(", ".join(progress["missing"]))
+            if progress["latest"]:
+                st.caption(f"Latest completed bar · {progress['latest']}")
+                st.dataframe(pd.DataFrame(progress["forecasts"]), hide_index=True)
     from tarangatrace.replay import replay_table
 
     metadata = json.loads((run_dir / "manifest.json").read_text())["provenance"]

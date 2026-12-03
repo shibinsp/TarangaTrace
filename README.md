@@ -57,16 +57,16 @@ The preset reserves the latest 60 shared sessions and uses 2,000 whole-session b
 
 Use a trusted, completed five-minute BAR run from the research preset. The CLI loads its fitted joblib model. Prepare a calendar with exactly 60 approved sessions after the historical holdout. The first recording locks the calendar and model in `paper_5m.sqlite` inside that run directory. Keep the computer clock synchronized.
 
-1. During each session, refresh `today.csv` from your authorized feed once per minute. Include all configured symbols from 09:16 IST through the latest completed minute using the input format below. Run the recording command during that minute, from 09:36 through 15:25 inclusive. Each invocation records one batch. A repeat with identical forecasts is safe. Missed minutes cannot be backfilled.
+1. During each session, refresh `today.csv` from your authorized feed once per minute. Include all configured symbols from 09:16 IST through the latest completed minute using the input format below. Start `paper-watch` once on each approved day, ideally before 09:36 IST. Keep it running and the machine awake. It waits for the first eligible bar, retries missing or incomplete snapshots every three seconds and stops at 15:26 IST. Restarting resumes the current session. Missed minutes cannot be backfilled. Use `paper-record` with the same arguments for a single snapshot.
 2. After market close, put the full 375 bars per symbol for **all completed dates** on the paper calendar in `completed.csv`. Run the scoring command with the same calendar. It checks the saved forecasts against the frozen model and scores the five-minute outcomes.
 
 ```bash
 RUN_DIR="/path/to/trusted/historical/run"
-.venv/bin/python main.py paper-record --run-dir "$RUN_DIR" --csv today.csv --calendar forward.csv
+.venv/bin/python main.py paper-watch --run-dir "$RUN_DIR" --csv today.csv --calendar forward.csv
 .venv/bin/python main.py paper-score --run-dir "$RUN_DIR" --csv completed.csv --calendar forward.csv
 ```
 
-Accuracy uses recorded forecasts. Check `recording_coverage` and `missed` alongside it. For three stocks a complete day has 1,050 eligible forecasts. The 90% numerical check requires every eligible forecast across 60 forward sessions and the interval thresholds above in both periods. The local journal relies on your system clock and data exports. Feed refresh and minute-by-minute invocation are external to these commands.
+Accuracy uses recorded forecasts. Check `recording_coverage` and `missed` alongside it. For three stocks a complete day has 1,050 eligible forecasts. The 90% numerical check requires every eligible forecast across 60 forward sessions and the interval thresholds above in both periods. The local journal relies on your system clock and data exports. Your feed must refresh the CSV. In **Overview**, select the paper session and click **Refresh recording status** to inspect missed minutes and the latest forecasts. A session summary also prints when the watcher stops.
 
 ### Verify a run yourself
 

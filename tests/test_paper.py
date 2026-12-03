@@ -44,14 +44,34 @@ def test_paper_record_and_score(tmp_path, monkeypatch, capsys):
         paper.record(run, source, days)
     with pytest.raises(ValueError, match="completed paper session"):
         paper.score(run, source, days)
+    clock = clock.replace(hour=15, minute=24, second=55)
+    waits = []
+
+    def advance(seconds):
+        nonlocal clock
+        waits.append(seconds)
+        clock += pd.Timedelta(seconds=seconds)
+        if clock.minute == 25:
+            bars[bars.timestamp <= clock].to_csv(source, index=False)
+
+    monkeypatch.setattr(paper, "sleep", advance)
+    main(["paper-watch", *args])
+    session = json.loads(capsys.readouterr().out)["result"]
+    assert waits == [3, 2, 60]
+    assert session["recorded_minutes"] == 2
+    assert session["missed_minutes"] == 348
+    assert session["missing"][0] == "09:37"
+    assert session["missing"][-1] == "15:24"
+    assert len(session["forecasts"]) == 2
+    assert paper.watch(run, source, days) == session
     clock = clock.replace(hour=16)
     bars.to_csv(source, index=False)
     main(["paper-score", *args])
     result = json.loads(capsys.readouterr().out)["result"]
-    assert result["recorded"] == 2 and result["missed"] == 698
+    assert result["recorded"] == 4 and result["missed"] == 696
     assert result["completed_sessions"] == 1
     assert result["bootstrap"]["intervals"] is None
-    assert result["accuracy"] in (0, 0.5, 1)
+    assert result["accuracy"] in (0, 0.25, 0.5, 0.75, 1)
     assert result["target_status"] == "IN_PROGRESS"
 
 

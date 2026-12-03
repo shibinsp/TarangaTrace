@@ -1,7 +1,9 @@
 """Forward five-minute forecasts for a trusted, completed local BAR run."""
 import json
+import logging
 import sqlite3
 from contextlib import closing
+from time import sleep
 
 import joblib
 import numpy as np
@@ -55,19 +57,29 @@ def _journal(run, dates, model):
 
 def record(run, csv, calendar):
     config, model, dates, _ = _setup(run, calendar)
-    now = _now()
+    return _record(run, csv, config, model, dates, _now())
+
+
+class FeedPending(ValueError):
+    """A refreshed snapshot may resolve this error within the same minute."""
+
+
+def _record(run, csv, config, model, dates, now):
     day = now.strftime("%Y-%m-%d")
     if day not in dates:
         raise ValueError("Today is outside the approved paper calendar.")
-    bars = validate_bars(pd.read_csv(csv), symbols=config.symbols, approved_sessions=[day],
-                         require_full_sessions=False).frame
+    try:
+        bars = validate_bars(pd.read_csv(csv), symbols=config.symbols, approved_sessions=[day],
+                             require_full_sessions=False).frame
+    except (FileNotFoundError, ValueError) as exc:
+        raise FeedPending(str(exc)) from exc
     stamp = now.floor("min")
     expected = pd.date_range(stamp.replace(hour=9, minute=16), stamp, freq="min")
     if stamp + pd.Timedelta(minutes=5) > now.normalize() + pd.Timedelta(hours=15, minutes=30):
         raise ValueError("Five-minute target falls after session close.")
     for _, group in bars.groupby("symbol"):
         if not expected.equals(pd.DatetimeIndex(group.timestamp)):
-            raise ValueError("Provide every completed minute from 09:16 through the current minute.")
+            raise FeedPending("Provide every completed minute from 09:16 through the current minute.")
     latest = build_features(bars).groupby("symbol").tail(1)
     if not latest.feature_ready.all():
         raise ValueError("Wait for the feature warm-up to complete.")
@@ -78,7 +90,7 @@ def record(run, csv, calendar):
         db.execute("BEGIN IMMEDIATE")
         recorded = _now()
         if recorded.floor("min") != stamp:
-            raise ValueError("Minute changed during processing. Refresh the input.")
+            raise FeedPending("Minute changed during processing. Refresh the input.")
         db.execute("INSERT OR IGNORE INTO batches VALUES (?, ?, ?)",
                    (stamp.isoformat(), recorded.isoformat(), payload))
         saved, original = db.execute("SELECT recorded, forecasts FROM batches WHERE stamp=?",
@@ -86,6 +98,68 @@ def record(run, csv, calendar):
         if original != payload:
             raise ValueError("A different forecast already exists for this minute.")
     return {"timestamp": stamp.isoformat(), "recorded": saved, "forecasts": json.loads(original)}
+
+
+def session_progress(run, day, version):
+    """Read committed minutes without creating a journal or loading a fitted model."""
+    start = pd.Timestamp(f"{day} 09:36", tz="Asia/Kolkata")
+    slots = pd.date_range(start, periods=350, freq="min")
+    now = _now()
+    saved = {}
+    path = run / "paper_5m.sqlite"
+    if path.exists():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            plan = db.execute("SELECT dates, version FROM plan WHERE id=1").fetchone()
+            if not plan or plan[1] != version:
+                raise ValueError("Paper journal does not match this model.")
+            if day not in json.loads(plan[0]):
+                raise ValueError("Date outside the recorded paper calendar.")
+            saved = dict(db.execute("SELECT stamp, forecasts FROM batches WHERE stamp BETWEEN ? AND ?",
+                                    (slots[0].isoformat(), slots[-1].isoformat())))
+    missing = [slot.strftime("%H:%M") for slot in slots
+               if slot < now.floor("min") and slot.isoformat() not in saved]
+    latest = max(saved, default=None)
+    return {"day": day, "recorded_minutes": len(saved), "missed_minutes": len(missing),
+            "missing": missing, "latest": latest, "forecasts": json.loads(saved[latest]) if latest else []}
+
+
+def watch(run, csv, calendar):
+    """Follow one approved day, retrying late exports until the minute expires."""
+    config, model, dates, _ = _setup(run, calendar)
+    start = _now().normalize() + pd.Timedelta(hours=9, minutes=36)
+    end = start + pd.Timedelta(minutes=350)
+    day = start.strftime("%Y-%m-%d")
+    if day not in dates:
+        raise ValueError("Today is outside the approved paper calendar.")
+    logger = logging.getLogger("tarangatrace.paper")
+    if (run / "paper_5m.sqlite").exists():
+        with closing(_journal(run, dates, model)) as db:
+            previous = db.execute("SELECT MAX(stamp) FROM batches").fetchone()[0]
+        if previous and previous == _now().floor("min").isoformat():
+            resume = pd.Timestamp(previous) + pd.Timedelta(minutes=1)
+            sleep(max(0, (resume - _now()).total_seconds()))
+    last_warning = None
+    while True:
+        now = _now()
+        if now >= end:
+            break
+        if now < start:
+            sleep(min(60, (start - now).total_seconds()))
+            continue
+        minute = now.floor("min")
+        next_minute = minute + pd.Timedelta(minutes=1)
+        try:
+            _record(run, csv, config, model, dates, now)
+        except FeedPending as exc:
+            if last_warning != minute:
+                logger.warning("Waiting for %s IST snapshot: %s", minute.strftime("%H:%M"), exc)
+                last_warning = minute
+            delay = 3
+        else:
+            logger.info("Recorded %s IST", minute.strftime("%H:%M"))
+            delay = 60
+        sleep(max(0, min(delay, (next_minute - _now()).total_seconds())))
+    return session_progress(run, day, model.fingerprint)
 
 
 def _target_status(historical, forward, summary, config):
