@@ -31,3 +31,33 @@ def test_dashboard_pages_render_saved_run_without_errors(tmp_path, monkeypatch):
                  "Backtesting", "Hypotheses", "Data quality"):
         app.sidebar.radio[0].set_value(page).run()
         assert not app.exception, page
+
+
+def test_accuracy_import_requires_source_and_permission(tmp_path, monkeypatch):
+    from tarangatrace.ingestion import upstox
+
+    monkeypatch.setenv("TARANGATRACE_WORKSPACE", str(tmp_path))
+
+    def missing_token(root):
+        raise ValueError("Missing token")
+
+    monkeypatch.setattr(upstox, "read_token", missing_token)
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "dashboard" / "app.py").run()
+
+    def submit():
+        return next(button for button in app.button if button.label == "Run historical accuracy test")
+
+    assert submit().disabled
+    app.selectbox[0].select("Upstox").run()
+    assert any("UPSTOX_ANALYTICS_TOKEN" in item.value for item in app.info)
+    assert submit().disabled
+    monkeypatch.setattr(upstox, "read_token", lambda root: "fixture")
+    app.run()
+    app.text_input[0].input("test authorization")
+    app.text_input[1].input("fixture prices").run()
+    assert submit().disabled
+    app.checkbox[0].check().run()
+    assert not submit().disabled
+    app.selectbox[0].select("Upload CSV").run()
+    assert submit().disabled
+    assert not app.exception

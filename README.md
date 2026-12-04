@@ -40,7 +40,9 @@ Whether 90% is achievable on real bars is unknown. The proposed first experiment
 | 4. Score the frozen forecast | Record the data hash, features, settings and model version. Score the reserved dates once. Publish correct/total, the class distribution, balanced accuracy, directional recall and baseline scores. Estimate a 95% interval for accuracy and for improvement over the strongest baseline by resampling whole sessions jointly across stocks. |
 | 5. Confirm prospectively | Log timestamped forecasts with the frozen model during the next 60 paper sessions, then score them after outcomes arrive. Report the historical and forward results separately. A revision after seeing either result starts a new experiment with fresh evaluation dates. |
 
-Run the historical evaluation with the five-minute research preset after setting aside your development data and freezing the experiment settings:
+To run the test from the dashboard, open **Five-minute accuracy test** in the sidebar. Review the February–October 2026 session calendar, then choose **Upload CSV** or **Upstox**. The CSV must cover all three stocks and use bar-end timestamps. Upstox reads `UPSTOX_ANALYTICS_TOKEN` from the local project `.env` or process environment. Enter the permission reference and corporate-action treatment, confirm the session and data permissions, then select **Run historical accuracy test**. The dashboard saves the run locally and opens **Overview** with accuracy, the strongest baseline and the forecast count. Select **Model comparison** to inspect confidence intervals.
+
+Run the historical evaluation from the command line with the five-minute research preset after setting aside your development data and freezing the experiment settings:
 
 ```bash
 .venv/bin/python main.py --config config/accuracy_research.json run \

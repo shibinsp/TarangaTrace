@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -54,6 +55,67 @@ with st.sidebar.expander("Import an experiment"):
             else:
                 st.session_state["experiment"] = new_run / "report.json"
                 st.rerun()
+with st.sidebar.expander("Five-minute accuracy test"):
+    from tarangatrace.config import EngineConfig
+    from tarangatrace.ingestion import upstox
+    from tarangatrace.ingestion.csv_source import read_calendar
+    from tarangatrace.pipeline import run_experiment
+
+    project = Path(__file__).resolve().parents[1]
+    preset = EngineConfig.load(project / "config/accuracy_research.json")
+    calendar_path = project / "config/nse_cm_2026_feb_oct.csv"
+    sessions = read_calendar(calendar_path)
+    st.caption(f"{', '.join(preset.symbols)} · {len(sessions)} sessions · {sessions[0]} to {sessions[-1]}")
+    st.write(f"The final {preset.holdout_sessions} sessions starting "
+             f"{sessions[-preset.holdout_sessions]} are reserved for scoring.")
+    st.download_button("Review session calendar", calendar_path.read_bytes(),
+                       file_name=calendar_path.name, mime="text/csv")
+    provider = st.selectbox("Historical data source", ["Upload CSV", "Upstox"])
+    ready = False
+    if provider == "Upstox":
+        feed_name = "Upstox Historical Candle V3, NSE equities"
+        try:
+            upstox.read_token(project)
+        except (ValueError, OSError):
+            st.info("Set UPSTOX_ANALYTICS_TOKEN in the project .env file, then recheck.")
+            st.button("Recheck Upstox configuration")
+        else:
+            ready = True
+            st.caption("Local token configured. Access is checked when the download starts.")
+    else:
+        upload = st.file_uploader("One-minute bar-end CSV for all three stocks", type="csv")
+        feed_name = st.text_input("Provider and feed name").strip()
+        ready = bool(upload and feed_name)
+    permission = st.text_input("Research and storage permission reference",
+                               help="Use a non-secret reference. Keep credentials in .env.").strip()
+    adjustments = st.text_input("Price and volume adjustment basis").strip()
+    approved = st.checkbox("I reviewed these sessions and have permission to store and research the data.")
+    if st.button("Run historical accuracy test", disabled=not (ready and permission and adjustments and approved)):
+        metadata = {"data_mode": "BAR", "source": feed_name, "authorization": permission,
+                    "authorized_for_research": True, "corporate_actions": adjustments,
+                    "timestamp_convention": "bar_end",
+                    "normalization": "Upstox candle starts shifted by one minute" if provider == "Upstox"
+                                     else "User-supplied bar-end data"}
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                if provider == "Upstox":
+                    with st.spinner("Downloading and checking candles for all three stocks…"):
+                        directory = upstox.fetch_history(
+                            date.fromisoformat(sessions[0]), date.fromisoformat(sessions[-1]),
+                            upstox.read_token(project), workspace=root, sessions=sessions)
+                        source = directory / "bars.csv"
+                else:
+                    source = Path(folder) / "bars.csv"
+                    source.write_bytes(upload.getvalue())
+                with st.spinner("Training on earlier dates and scoring the reserved sessions…"):
+                    new_run = run_experiment(source, provenance=metadata, approved_sessions=sessions,
+                                             workspace=root, config=preset)
+        except (ValueError, OSError, RuntimeError) as exc:
+            st.error(str(exc))
+        else:
+            st.session_state["experiment"] = new_run / "report.json"
+            st.session_state["inspect_page"] = "Overview"
+            st.rerun()
 if not runs:
     st.info("Create a sample experiment to explore forecasts and backtests for three stocks over 30 synthetic sessions.")
     if st.button("Create sample experiment", type="primary"):
@@ -78,7 +140,7 @@ st.caption(f"Dataset SHA-256: {report['dataset_sha256']} · Engine {report['engi
 st.sidebar.write(f"Status: {report['research_status']}")
 page = st.sidebar.radio("Inspect", ["Overview", "Candles", "Market decoder", "Patterns", "Predictions",
                                     "Prediction vs actual", "Market depth", "Model comparison",
-                                    "Backtesting", "Hypotheses", "Data quality"])
+                                    "Backtesting", "Hypotheses", "Data quality"], key="inspect_page")
 bars = pd.read_parquet(run_dir / "bars.parquet")
 if page in ("Candles", "Market decoder", "Predictions", "Prediction vs actual"):
     symbol = st.sidebar.selectbox("Stock", sorted(bars.symbol.unique()))
@@ -118,6 +180,16 @@ if page == "Overview":
     st.write(f"Price source · {metadata['source']}")
     st.caption(f"Dataset · {bars.session.min()} through {bars.session.max()}")
     test_dates = evaluation["split"]["date_assignment"]["test"]
+    if report["data_mode"] == "BAR" and horizon == "5" and len(test_dates) == 60:
+        st.subheader("Historical accuracy test")
+        selected_test = evaluation["selected_test"]
+        best = max(m["accuracy"] for name, m in evaluation["test"].items() if name != "logistic_regression")
+        accuracy, baseline, count = st.columns(3)
+        accuracy.metric("Forecast accuracy", f"{selected_test['accuracy']:.2%}")
+        baseline.metric("Best baseline", f"{best:.2%}")
+        count.metric("Forecasts scored", f"{selected_test['observations']:,}")
+        st.caption(f"Historical results only · {test_dates[0]} through {test_dates[-1]}. "
+                   "See Model comparison for uncertainty and directional calls.")
     st.subheader(f"{horizon}-minute replay")
     st.caption(f"Held-out sessions · {test_dates[0]} through {test_dates[-1]}")
     scenario = next(b for b in report["backtests"] if str(b["horizon_minutes"]) == horizon)
