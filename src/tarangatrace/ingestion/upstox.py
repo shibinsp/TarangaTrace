@@ -77,14 +77,17 @@ def intraday(symbols, now, token):
     return frame.sort_values(["symbol", "timestamp"]).reset_index(drop=True)
 
 
-def fetch_history(start, end, token, *, workspace, sessions=None):
+def fetch_history(start, end, token, *, workspace, sessions=None, symbols=tuple(INSTRUMENTS)):
+    if not symbols or set(symbols) - INSTRUMENTS.keys():
+        raise ValueError("Historical imports require supported Upstox symbols.")
     if end < start:
         raise ValueError("End date precedes start date")
     folder = workspace / "data/raw"
     folder.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="upstox-", dir=folder))
     chunks, sources = [], []
-    for symbol, isin in INSTRUMENTS.items():
+    for symbol in symbols:
+        isin = INSTRUMENTS[symbol]
         day = start
         while day <= end:
             last = min(day + timedelta(days=27), end)
@@ -105,12 +108,12 @@ def fetch_history(start, end, token, *, workspace, sessions=None):
             chunks.extend(candle_rows(body, symbol))
             day = last + timedelta(days=1)
     frame = pd.DataFrame(chunks, columns=["timestamp", "symbol", "open", "high", "low", "close", "volume"])
-    if set(frame.symbol) != set(INSTRUMENTS) or frame.duplicated(["symbol", "timestamp"]).any():
+    if set(frame.symbol) != set(symbols) or frame.duplicated(["symbol", "timestamp"]).any():
         raise ValueError("Missing instrument coverage or duplicate candle timestamps")
     (output / "sources.json").write_text(json.dumps(sources, indent=2))
     frame = frame.sort_values(["symbol", "timestamp"])
     if sessions is not None:
-        checked = validate_bars(frame, symbols=INSTRUMENTS, approved_sessions=sessions)
+        checked = validate_bars(frame, symbols=symbols, approved_sessions=sessions)
         (output / "data_quality.json").write_text(json.dumps(checked.report, indent=2))
         pd.DataFrame({"session": sorted(sessions)}).to_csv(output / "calendar.csv", index=False)
     frame.to_csv(output / "bars.csv", index=False)

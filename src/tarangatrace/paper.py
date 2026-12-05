@@ -109,6 +109,21 @@ def _record(run, csv, config, model, dates, now):
     return {"timestamp": stamp.isoformat(), "recorded": saved, "forecasts": json.loads(original)}
 
 
+def paper_calendar(run, version):
+    """Read the calendar fixed by the first forecast without modifying the journal."""
+    path = run / "paper_5m.sqlite"
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        plan = db.execute("SELECT dates, version FROM plan WHERE id=1").fetchone()
+    if not plan or plan[1] != version:
+        raise ValueError("Paper journal does not match this model.")
+    return json.loads(plan[0])
+
+
+def completed_sessions(dates):
+    now = _now()
+    return [day for day in dates if pd.Timestamp(f"{day} 15:30", tz=now.tz) <= now]
+
+
 def session_progress(run, day, version):
     """Read committed minutes without creating a journal or loading a fitted model."""
     start = pd.Timestamp(f"{day} 09:36", tz="Asia/Kolkata")
@@ -117,12 +132,9 @@ def session_progress(run, day, version):
     saved = {}
     path = run / "paper_5m.sqlite"
     if path.exists():
+        if day not in paper_calendar(run, version):
+            raise ValueError("Date outside the recorded paper calendar.")
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            plan = db.execute("SELECT dates, version FROM plan WHERE id=1").fetchone()
-            if not plan or plan[1] != version:
-                raise ValueError("Paper journal does not match this model.")
-            if day not in json.loads(plan[0]):
-                raise ValueError("Date outside the recorded paper calendar.")
             saved = dict(db.execute("SELECT stamp, forecasts FROM batches WHERE stamp BETWEEN ? AND ?",
                                     (slots[0].isoformat(), slots[-1].isoformat())))
     missing = [slot.strftime("%H:%M") for slot in slots
@@ -193,10 +205,11 @@ def _target_status(historical, forward, summary, config):
 
 def score(run, csv, calendar):
     config, model, dates, historical = _setup(run, calendar)
-    now = _now()
-    completed = [day for day in dates if pd.Timestamp(f"{day} 15:30", tz=now.tz) <= now]
+    completed = completed_sessions(dates)
     if not completed or not (run / "paper_5m.sqlite").exists():
         raise ValueError("Scoring requires recorded forecasts and a completed paper session.")
+    if paper_calendar(run, model.fingerprint) != dates:
+        raise ValueError("Scoring calendar differs from the recorded paper calendar.")
     bars = validate_bars(pd.read_csv(csv), symbols=config.symbols, approved_sessions=completed).frame
     features = add_targets(build_features(bars), (5,), model.movement_threshold_bps)
     eligible = features[features.feature_ready & features.y_5.notna()]
@@ -210,6 +223,7 @@ def score(run, csv, calendar):
                 raise ValueError("Invalid forecast recording time.")
             rows.extend(dict(row, timestamp=ts) for row in json.loads(payload))
     summary = {"model_version": model.fingerprint, "completed_sessions": len(completed),
+               "first_session": completed[0], "last_session": completed[-1],
                "eligible": len(eligible), "recorded": len(rows), "missed": len(eligible) - len(rows)}
     summary["recording_coverage"] = len(rows) / len(eligible) if len(eligible) else None
     if not rows:
@@ -236,6 +250,15 @@ def score(run, csv, calendar):
     calls = matched.direction.isin(["UP", "DOWN"])
     summary["target_status"] = _target_status(historical["bootstrap"], intervals, summary, config)
     summary["historical_intervals"] = historical["bootstrap"].get("intervals")
+    summary["per_symbol"] = {}
+    for symbol in config.symbols:
+        subset = matched[matched.symbol == symbol]
+        hits = int(subset.predicted_direction.eq(subset.y_5).sum())
+        summary["per_symbol"][symbol] = {
+            "eligible": int(eligible.symbol.eq(symbol).sum()), "recorded": len(subset),
+            "correct": hits, "accuracy": hits / len(subset) if len(subset) else None,
+            "directional_calls": int(subset.direction.isin(["UP", "DOWN"]).sum()),
+        }
     return {**summary, "accuracy": metrics["accuracy"], "balanced_accuracy": metrics["balanced_accuracy"],
             "baseline_accuracy": {name: float((np.array(CLASS_ORDER)[pred] == labels).mean())
                                   for name, pred in baselines.items()},

@@ -97,6 +97,11 @@ def test_paper_record_and_score(tmp_path, monkeypatch, capsys, provider):
     assert result["bootstrap"]["intervals"] is None
     assert result["accuracy"] in (0, 0.25, 0.5, 0.75, 1)
     assert result["target_status"] == "IN_PROGRESS"
+    assert paper.paper_calendar(run, result["model_version"]) == days
+    assert result["first_session"] == result["last_session"] == days[0]
+    assert set(result["per_symbol"]) == set(config.symbols)
+    assert sum(stock["correct"] for stock in result["per_symbol"].values()) == result["accuracy"] * 4
+    assert all(stock["recorded"] == 2 for stock in result["per_symbol"].values())
 
 
 def test_target_requires_complete_coverage_and_both_interval_bounds():

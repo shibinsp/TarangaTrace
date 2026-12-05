@@ -1,4 +1,4 @@
-"""Read-only local report explorer. Run from the repository root."""
+"""Local experiment and paper forecast dashboard."""
 import json
 import os
 import sqlite3
@@ -9,6 +9,77 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+
+from tarangatrace import paper
+from tarangatrace.config import EngineConfig
+from tarangatrace.ingestion import upstox
+
+
+def show_paper_scores(run_dir, version, workspace, project):
+    st.subheader("Forward accuracy · 5 minutes")
+    try:
+        calendar = paper.paper_calendar(run_dir, version)
+        completed = paper.completed_sessions(calendar)
+    except (ValueError, sqlite3.Error) as exc:
+        st.error(str(exc))
+        return
+    if not completed:
+        st.info("Scoring opens at 15:30 IST on the first scheduled session.")
+        return
+    st.caption(f"{len(completed)} of 60 sessions closed · {completed[0]} through {completed[-1]}")
+    source = st.selectbox("Completed bars", ["Upload CSV", "Upstox"], key=f"source_{run_dir.name}")
+    key = f"score_{run_dir.name}_{completed[-1]}_{source}"
+    if source == "Upload CSV":
+        upload = st.file_uploader("Bar-end CSV covering all closed paper sessions", type="csv",
+                                  key=f"bars_{run_dir.name}")
+        if upload is None:
+            return
+        key += upload.file_id
+    else:
+        try:
+            upstox.read_token(project)
+        except (ValueError, OSError) as exc:
+            st.info(str(exc))
+            return
+    if st.button("Score recorded forecasts"):
+        st.session_state.pop(key, None)
+        try:
+            with st.spinner("Checking recorded forecasts against completed bars…"):
+                if source == "Upstox":
+                    folder = upstox.fetch_history(
+                        date.fromisoformat(completed[0]), date.fromisoformat(completed[-1]),
+                        upstox.read_token(project), workspace=workspace, sessions=completed,
+                        symbols=EngineConfig.load(run_dir / "config.json").symbols)
+                    csv = folder / "bars.csv"
+                else:
+                    upload.seek(0)
+                    csv = upload
+                st.session_state[key] = paper.score(run_dir, csv, calendar)
+        except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
+            st.error(str(exc))
+    result = st.session_state.get(key)
+    if not result:
+        return
+    st.write("90% target · " + result["target_status"].replace("_", " ").lower())
+    st.write(f"{result['recorded']:,} of {result['eligible']:,} eligible forecasts recorded · "
+             f"{result['missed']:,} missed")
+    if result["accuracy"] is not None:
+        accuracy, baseline, calls = st.columns(3)
+        accuracy.metric("Forward accuracy", f"{result['accuracy']:.2%}")
+        baseline.metric("Best forward baseline", f"{max(result['baseline_accuracy'].values()):.2%}")
+        hit_rate = result["directional_hit_rate"]
+        calls.metric("Directional hit rate", "No calls" if hit_rate is None else f"{hit_rate:.2%}")
+        st.dataframe(pd.DataFrame.from_dict(result["per_symbol"], orient="index").rename_axis("Stock")
+                     .style.format({"accuracy": "{:.2%}"}, na_rep="—"))
+        intervals = result["bootstrap"]["intervals"]
+        if intervals:
+            limits = intervals["accuracy"]
+            st.caption(f"95% session-bootstrap accuracy interval · {limits['lower']:.2%} to {limits['upper']:.2%}")
+        else:
+            st.caption("Too few recorded sessions or bootstrap samples to estimate an interval.")
+    st.download_button("Download paper score", json.dumps(result, indent=2),
+                       file_name=f"paper_5m_{completed[-1]}.json", mime="application/json")
+
 
 st.set_page_config(page_title="TarangaTrace · Research Engine", layout="wide")
 st.title("TarangaTrace")
@@ -56,8 +127,6 @@ with st.sidebar.expander("Import an experiment"):
                 st.session_state["experiment"] = new_run / "report.json"
                 st.rerun()
 with st.sidebar.expander("Five-minute accuracy test"):
-    from tarangatrace.config import EngineConfig
-    from tarangatrace.ingestion import upstox
     from tarangatrace.ingestion.csv_source import read_calendar
     from tarangatrace.pipeline import run_experiment
 
@@ -156,13 +225,11 @@ if page == "Overview":
     b.metric("Validated bars", f"{report['rows']:,}")
     c.metric("Forecast horizons", ", ".join(report["horizons"]) + " min")
     if (run_dir / "paper_5m.sqlite").exists() and "5" in report["horizons"]:
-        from tarangatrace.paper import session_progress
-
         st.subheader("Forward paper recording · 5 minutes")
         day = st.date_input("Session date (IST)", value=pd.Timestamp.now(tz="Asia/Kolkata").date())
         st.button("Refresh recording status")
         try:
-            progress = session_progress(run_dir, day.isoformat(), report["horizons"]["5"]["model_version"])
+            progress = paper.session_progress(run_dir, day.isoformat(), report["horizons"]["5"]["model_version"])
         except (ValueError, sqlite3.Error) as exc:
             st.info(str(exc))
         else:
@@ -174,6 +241,7 @@ if page == "Overview":
             if progress["latest"]:
                 st.caption(f"Latest completed bar · {progress['latest']}")
                 st.dataframe(pd.DataFrame(progress["forecasts"]), hide_index=True)
+        show_paper_scores(run_dir, report["horizons"]["5"]["model_version"], root, project)
     from tarangatrace.replay import replay_table
 
     metadata = json.loads((run_dir / "manifest.json").read_text())["provenance"]

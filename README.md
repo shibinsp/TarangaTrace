@@ -68,7 +68,7 @@ RUN_DIR="/path/to/trusted/historical/run"
 .venv/bin/python main.py paper-score --run-dir "$RUN_DIR" --csv completed.csv --calendar forward.csv
 ```
 
-Accuracy uses recorded forecasts. Check `recording_coverage` and `missed` alongside it. For three stocks a complete day has 1,050 eligible forecasts. The 90% numerical check requires every eligible forecast across 60 forward sessions and the interval thresholds above in both periods. The local journal relies on your system clock and data exports. Both input modes use a completed CSV for scoring. In **Overview**, select the paper session and click **Refresh recording status** to inspect missed minutes and the latest forecasts. A session summary also prints when the watcher stops.
+Accuracy uses recorded forecasts. Check `recording_coverage` and `missed` alongside it. For three stocks a complete day has 1,050 eligible forecasts. The 90% numerical check requires every eligible forecast across 60 forward sessions and the interval thresholds above in both periods. The local journal relies on your system clock and data exports. For dashboard scoring, open **Overview → Forward accuracy** on a run with a paper journal. After the first session closes, upload the completed bars or select **Upstox** to fetch them for the closed dates. Click **Score recorded forecasts** to compare accuracy with the best baseline, inspect results per stock and download the JSON report. The dashboard uses the calendar locked at the first recording. In **Overview**, select the paper session and click **Refresh recording status** to inspect missed minutes and the latest forecasts. A session summary also prints when the watcher stops.
 
 ### Verify a run yourself
 
