@@ -47,6 +47,9 @@ def show_paper_scores(run_dir, version, workspace, project):
         except (ValueError, OSError) as exc:
             st.info(str(exc))
             return
+    capital = st.number_input("Starting virtual cash (₹)", min_value=1.0, value=100000.0,
+                              step=1000.0, key=f"forward_capital_{run_dir.name}")
+    key += f"_{capital}"
     if st.button("Score recorded forecasts"):
         st.session_state.pop(key, None)
         try:
@@ -60,7 +63,7 @@ def show_paper_scores(run_dir, version, workspace, project):
                 else:
                     upload.seek(0)
                     csv = upload
-                st.session_state[key] = paper.score(run_dir, csv, calendar)
+                st.session_state[key] = paper.score(run_dir, csv, calendar, capital=capital)
         except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
             st.error(str(exc))
     result = st.session_state.get(key)
@@ -93,6 +96,31 @@ def show_paper_scores(run_dir, version, workspace, project):
             st.caption(f"95% session-bootstrap accuracy interval · {limits['lower']:.2%} to {limits['upper']:.2%}")
         else:
             st.caption("Too few recorded sessions or bootstrap samples to estimate an interval.")
+    account = result["account"]
+    st.subheader("Virtual account · closed sessions")
+    st.caption(f"Simulated whole shares · one-minute entry delay · five-minute holding period · "
+               f"{account['cost_bps_per_side']:g} bps costs and {account['slippage_bps_per_side']:g} bps "
+               "slippage per side. Only recorded signals can generate trades.")
+    cash, pnl, drawdown = st.columns(3)
+    cash.metric("Closing cash", f"₹{account['ending_cash_inr']:,.2f}")
+    pnl.metric("Net P&L", f"₹{account['net_inr']:,.2f}")
+    drawdown.metric("Maximum drawdown", f"{account['maximum_drawdown']:.2%}")
+    st.write(f"{account['trades']:,} trades · Gross P&L ₹{account['gross_inr']:,.2f} · "
+             f"Costs ₹{account['fees_inr']:,.2f} · Slippage ₹{account['slippage_inr']:,.2f}")
+    daily_cash = pd.DataFrame(account["daily"]).set_index("session")
+    if len(daily_cash) > 1:
+        st.line_chart(daily_cash["balance_inr"], y_label="Closing cash (₹)")
+    if account["trades"]:
+        ledger = pd.DataFrame(account["ledger"])
+        st.dataframe(ledger[["symbol", "direction", "quantity", "entry_timestamp", "exit_timestamp",
+                             "entry_price", "exit_price", "net_inr"]], hide_index=True)
+        st.download_button("Download virtual trade ledger", ledger.to_csv(index=False),
+                           file_name=f"paper_trades_{completed[-1]}.csv", mime="text/csv")
+    else:
+        st.info("No simulated trades filled for the recorded forecasts.")
+    if account["skip_reasons"]:
+        with st.expander("Skipped signals"):
+            st.dataframe(pd.Series(account["skip_reasons"], name="Count").rename_axis("Reason"))
     st.download_button("Download paper score", json.dumps(result, indent=2),
                        file_name=f"paper_5m_{completed[-1]}.json", mime="application/json")
 

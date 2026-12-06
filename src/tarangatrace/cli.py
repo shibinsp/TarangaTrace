@@ -39,6 +39,7 @@ def main(argv=None):
         paper_command.add_argument("--run-dir", type=Path, required=True)
         if name == "paper-score":
             paper_command.add_argument("--csv", type=Path, required=True)
+            paper_command.add_argument("--capital", type=float, default=100000.0, help="Starting paper cash in INR")
         else:
             source = paper_command.add_mutually_exclusive_group(required=True)
             source.add_argument("--csv", type=Path)
@@ -66,7 +67,8 @@ def main(argv=None):
                                     workspace=args.workspace, config=config)
         elif args.command in paper_actions:
             action = paper_actions[args.command]
-            result = action(args.run_dir, args.csv, read_calendar(args.calendar))
+            options = {"capital": args.capital} if args.command == "paper-score" else {}
+            result = action(args.run_dir, args.csv, read_calendar(args.calendar), **options)
         elif args.command == "audit":
             result = audit_run(args.run_dir)
             if result["status"] != "PASS":

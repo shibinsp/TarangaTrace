@@ -70,6 +70,15 @@ RUN_DIR="/path/to/trusted/historical/run"
 
 Accuracy uses recorded forecasts. A missed eligible bar in any closed session immediately marks the run `INCOMPLETE_RECORDING`. The dashboard and JSON report include daily counts, including days with zero recordings. UP and DOWN hit rates count FLAT outcomes as misses. Directional coverage divides all issued UP and DOWN calls by every eligible bar, including missed bars. Check `recording_coverage` and `missed` alongside it. For three stocks a complete day has 1,050 eligible forecasts. The 90% numerical check requires every eligible forecast across 60 forward sessions and the interval thresholds above in both periods. The local journal relies on your system clock and data exports. For dashboard scoring, open **Overview → Forward accuracy** on a run with a paper journal. After the first session closes, upload the completed bars or select **Upstox** to fetch them for the closed dates. Click **Score recorded forecasts** to compare accuracy with the best baseline, inspect results per stock and download the JSON report. The dashboard uses the calendar locked at the first recording. In **Overview**, select the paper session and click **Refresh recording status** to inspect missed minutes and the latest forecasts. A session summary also prints when the watcher stops.
 
+### Virtual cash and trade ledger
+
+After a paper session closes, open **Overview → Forward accuracy**, set **Starting virtual cash** and score the recorded forecasts. The CLI accepts `paper-score --capital 100000` with the same CSV, calendar and run directory as above. Each score rebuilds the account from the frozen journal and completed bars. The run's SQLite journal stores distinct account snapshots by content hash. Repeating a score with identical results counts each trade once.
+
+- The default ₹100,000 is split equally across the configured stocks. Each stock can hold one simulated long or short position. Sizing uses whole shares, reserves both sides' costs and reduces buying power after losses. Gains stay in cash.
+- Entry uses the open one full minute after the signal bar ends. Exit uses the fifth held bar's close. A 15:25 forecast is scored for accuracy but has too little session time for this delayed trade.
+- Each side deducts 10 basis points plus the run's slippage assumption (1 basis point by default) on entry notional. Short availability, margin, actual brokerage and exchange fills remain unverified.
+- The dashboard shows daily closing cash, net P&L, minute-close drawdown and skip reasons. Download the trade CSV or the complete score JSON. Dates without recordings carry the previous balance forward and count as coverage gaps. This is an end-of-day reconstruction. Intraday account balances and open positions are outside this view.
+
 ### Verify a run yourself
 
 1. Run the demo above, or use the historical-data commands below. Use the run directory printed by the command. Audit a trusted local run with `.venv/bin/python main.py audit --run-dir "$RUN_DIR"` after setting `RUN_DIR` to that directory.

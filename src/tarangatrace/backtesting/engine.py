@@ -24,7 +24,7 @@ class BacktestResult:
 
 def run_backtest(bars: pd.DataFrame, predictions: pd.DataFrame, horizon: int,
                  *, cost_bps_per_side: float = 5.0, slippage_bps_per_side: float = 0.0,
-                 delay_bars: int = 0) -> BacktestResult:
+                 delay_bars: int = 0, initial_cash: float | None = None) -> BacktestResult:
     """Enter at open of the next exact minute bar, exit after ``horizon`` bars.
 
     Bars are timestamped at their END in Asia/Kolkata. A zero-delay entry open is
@@ -35,6 +35,8 @@ def run_backtest(bars: pd.DataFrame, predictions: pd.DataFrame, horizon: int,
     Costs and slippage are explicit basis-point deductions on entry notional, per
     side; supplied scenarios are assumptions, not a brokerage/tax fee schedule.
     """
+    if initial_cash is not None and (not np.isfinite(initial_cash) or initial_cash <= 0):
+        raise ValueError("Starting cash must be positive and finite.")
     if horizon not in (1, 5):
         raise ValueError("Supported horizons are 1 and 5 minutes.")
     if isinstance(delay_bars, bool) or int(delay_bars) != delay_bars or delay_bars < 0:
@@ -65,6 +67,9 @@ def run_backtest(bars: pd.DataFrame, predictions: pd.DataFrame, horizon: int,
     capital_weight = 1 / len(grouped) if grouped else 0
     minute = pd.Timedelta(minutes=1)
     one_side = (cost_bps_per_side + slippage_bps_per_side) / 10000
+    if initial_cash is not None:
+        allocation = initial_cash * capital_weight
+        balances = dict.fromkeys(grouped, allocation)
     records, skipped = [], []
     occupied_until = {}
     seen = set()
@@ -130,6 +135,16 @@ def run_backtest(bars: pd.DataFrame, predictions: pd.DataFrame, horizon: int,
             continue
         entry_price = float(group.iloc[entry]["open"])
         exit_price = float(group.iloc[end]["close"])
+        weight = capital_weight
+        if initial_cash is not None:
+            # The prior position has closed by this entry. Keep gains in cash and
+            # reduce purchasing power after losses, reserving both sides' costs.
+            available = max(0, min(allocation, balances[symbol]))
+            quantity = int(available / (entry_price * (1 + 2 * one_side)))
+            if quantity < 1:
+                skip("insufficient_cash")
+                continue
+            weight = quantity * entry_price / initial_cash
         sign = 1 if direction == "UP" else -1
         gross = sign * (exit_price / entry_price - 1)
         net = gross - 2 * one_side
@@ -140,10 +155,13 @@ def run_backtest(bars: pd.DataFrame, predictions: pd.DataFrame, horizon: int,
                         "entry_price": entry_price, "exit_price": exit_price,
                         "gross_return": gross, "cost_return": 2 * cost_bps_per_side / 10000,
                         "slippage_return": 2 * slippage_bps_per_side / 10000, "net_return": net,
-                        "capital_weight": capital_weight, "portfolio_gross_pnl": capital_weight * gross,
-                        "portfolio_net_pnl": capital_weight * net, "delay_bars": int(delay_bars)})
+                        "capital_weight": weight, "portfolio_gross_pnl": weight * gross,
+                        "portfolio_net_pnl": weight * net, "delay_bars": int(delay_bars)})
+        if initial_cash is not None:
+            balances[symbol] += weight * net * initial_cash
+            records[-1]["quantity"] = quantity
         occupied_until[symbol] = exit_timestamp
-    ledger = pd.DataFrame(records, columns=LEDGER_COLUMNS)
+    ledger = pd.DataFrame(records, columns=LEDGER_COLUMNS + (["quantity"] if initial_cash is not None else []))
     skip_frame = pd.DataFrame(skipped, columns=["symbol", "timestamp", "direction", "reason"])
     # Evaluate only dates represented by incoming forecasts, preventing earlier train
     # dates from diluting exposure or changing annualized risk calculations.
@@ -169,8 +187,9 @@ def run_backtest(bars: pd.DataFrame, predictions: pd.DataFrame, horizon: int,
         cumulative[positions[-1] + 1] += trade["portfolio_net_pnl"]
     equity["equity"] = 1 + mtm + np.cumsum(cumulative)[:-1]
     equity["exposure"] = exposure
-    profits = ledger.loc[ledger["net_return"] > 0, "net_return"].sum()
-    losses = -ledger.loc[ledger["net_return"] < 0, "net_return"].sum()
+    pnl_column = "net_return" if initial_cash is None else "portfolio_net_pnl"
+    profits = ledger.loc[ledger[pnl_column] > 0, pnl_column].sum()
+    losses = -ledger.loc[ledger[pnl_column] < 0, pnl_column].sum()
     summary = {
         "horizon_minutes": horizon, "signals": len(signals), "number_of_trades": len(ledger),
         "skipped_signals": len(skip_frame),
@@ -194,4 +213,7 @@ def run_backtest(bars: pd.DataFrame, predictions: pd.DataFrame, horizon: int,
                         "Synthetic backtests cannot establish market profitability."],
         **portfolio_risk(equity, ledger),
     }
+    if initial_cash is not None:
+        summary["capital_policy"] = "Equal per-stock budgets, whole shares, gains held as cash, no leverage at entry"
+        summary["cost_policy"] = "Per-side cost and slippage on actual entry notional"
     return BacktestResult(ledger, skip_frame, summary, equity)

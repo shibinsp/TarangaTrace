@@ -1,5 +1,7 @@
 """Exercise the paper CLI with synthetic fixtures and a controlled clock."""
 import json
+import sqlite3
+from contextlib import closing
 
 import pandas as pd
 import pytest
@@ -13,7 +15,10 @@ from tarangatrace.pipeline import run_experiment
 
 @pytest.mark.parametrize("provider", ["csv", "upstox"])
 def test_paper_record_and_score(tmp_path, monkeypatch, capsys, provider):
+    # Force directional calls in one fixture to exercise account settlement.
+    controls = {"confidence_threshold": 0.0, "movement_threshold_bps": 1.0} if provider == "upstox" else {}
     config = EngineConfig(symbols=("INFY", "RELIANCE"), horizons=(5,), diagnostic_permutations=0,
+                          **controls,
                           bootstrap_samples=20, cost_bps_per_side=(5,), delay_bars=(0,))
     history = generate_bars(sessions=12, symbols=config.symbols)
     source = tmp_path / "bars.csv"
@@ -92,6 +97,15 @@ def test_paper_record_and_score(tmp_path, monkeypatch, capsys, provider):
     bars.to_csv(source, index=False)
     main(["paper-score", *args])
     result = json.loads(capsys.readouterr().out)["result"]
+    account = result["account"]
+    assert account["starting_cash_inr"] == 100000
+    if provider == "upstox":
+        assert account["trades"] > 0
+    assert account["trades"] + sum(account["skip_reasons"].values()) == 4
+    repeat = paper.score(run, source, days)
+    assert repeat["account"] == account
+    with closing(sqlite3.connect(run / "paper_5m.sqlite")) as db:
+        assert db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 1
     assert result["recorded"] == 4 and result["missed"] == 696
     assert result["completed_sessions"] == 1
     assert result["bootstrap"]["intervals"] is None
@@ -113,6 +127,8 @@ def test_paper_record_and_score(tmp_path, monkeypatch, capsys, provider):
     later = paper.score(run, combined, days)
     assert later["per_session"][days[1]] == {
         "eligible": 700, "recorded": 0, "missed": 700, "correct": 0, "accuracy": None}
+    assert later["account"]["ending_cash_inr"] == account["ending_cash_inr"]
+    assert later["account"]["daily"][-1]["net_inr"] == 0
     assert later["accuracy"] == result["accuracy"]
     assert later["recording_coverage"] == 4 / 1400
 

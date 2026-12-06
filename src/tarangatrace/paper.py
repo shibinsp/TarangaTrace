@@ -1,4 +1,5 @@
 """Forward five-minute forecasts for a trusted, completed local BAR run."""
+import hashlib
 import json
 import logging
 import sqlite3
@@ -10,6 +11,8 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from .artifacts import json_safe
+from .backtesting import run_backtest
 from .config import EngineConfig
 from .features import add_targets, build_features
 from .ingestion import upstox
@@ -204,7 +207,48 @@ def _target_status(historical, forward, summary, config):
     return "NUMERICAL_CRITERIA_MET"
 
 
-def score(run, csv, calendar):
+def replay_account(bars, signals, capital, slippage_bps):
+    """Value a fresh replay of committed forecasts, with no intermediate cash mutations."""
+    result = run_backtest(bars, signals[["timestamp", "symbol", "direction"]], 5,
+                          cost_bps_per_side=10, slippage_bps_per_side=slippage_bps,
+                          delay_bars=1, initial_cash=capital)
+    trades = result.ledger.copy()
+    trades["notional_inr"] = trades.quantity * trades.entry_price
+    trades["gross_inr"] = trades.portfolio_gross_pnl * capital
+    trades["fees_inr"] = trades.notional_inr * trades.cost_return
+    trades["slippage_inr"] = trades.notional_inr * trades.slippage_return
+    trades["net_inr"] = trades.portfolio_net_pnl * capital
+    daily = trades.groupby("session")["net_inr"].sum()
+    balance = capital
+    closes = []
+    for day in sorted(bars.session.unique()):
+        net = float(daily.get(day, 0))
+        balance += net
+        closes.append({"session": day, "net_inr": net, "balance_inr": balance})
+    summary = result.summary
+    return json_safe({
+        "starting_cash_inr": capital, "ending_cash_inr": balance, "net_inr": balance - capital,
+        "gross_inr": trades.gross_inr.sum(), "fees_inr": trades.fees_inr.sum(),
+        "slippage_inr": trades.slippage_inr.sum(), "trades": len(trades),
+        "win_rate": summary["win_rate"], "maximum_drawdown": summary["maximum_drawdown"],
+        "cost_bps_per_side": summary["cost_bps_per_side"], "slippage_bps_per_side": slippage_bps,
+        "delay_bars": summary["delay_bars"], "skip_reasons": summary["skip_reasons"],
+        "daily": closes, "ledger": trades.to_dict("records"),
+    })
+
+
+def _save_account(run, dates, model, account):
+    # Repeated scoring of identical outcomes is idempotent. Different capital
+    # settings or revised bars produce separate snapshots of the same journal.
+    payload = json.dumps(account, sort_keys=True, allow_nan=False)
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    with closing(_journal(run, dates, model)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS accounts (digest TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        db.execute("INSERT OR IGNORE INTO accounts VALUES (?, ?)", (digest, payload))
+    return {**account, "snapshot_id": digest}
+
+
+def score(run, csv, calendar, *, capital=100000.0):
     config, model, dates, historical = _setup(run, calendar)
     completed = completed_sessions(dates)
     if not completed or not (run / "paper_5m.sqlite").exists():
@@ -234,6 +278,9 @@ def score(run, csv, calendar):
         for day in completed
     }
     if not rows:
+        empty = pd.DataFrame(columns=["timestamp", "symbol", "direction"])
+        account = replay_account(bars, empty, capital, config.slippage_bps_per_side)
+        summary["account"] = _save_account(run, dates, model, account)
         return {**summary, "accuracy": None, "directional_calls": 0, "directional_hit_rate": None,
                 "directional_signals": directional_metrics([], [], len(eligible)),
                 "target_status": _target_status(historical["bootstrap"], {}, summary, config)}
@@ -272,6 +319,8 @@ def score(run, csv, calendar):
             "correct": hits, "accuracy": hits / len(subset) if len(subset) else None,
             "directional_calls": int(subset.direction.isin(["UP", "DOWN"]).sum()),
         }
+    account = replay_account(bars, recorded, capital, config.slippage_bps_per_side)
+    summary["account"] = _save_account(run, dates, model, account)
     return {**summary, "accuracy": metrics["accuracy"], "balanced_accuracy": metrics["balanced_accuracy"],
             "baseline_accuracy": {name: float((np.array(CLASS_ORDER)[pred] == labels).mean())
                                   for name, pred in baselines.items()},

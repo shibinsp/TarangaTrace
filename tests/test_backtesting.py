@@ -114,3 +114,36 @@ def test_no_signal_empty_ledger_and_exposure():
     assert result.summary["maximum_drawdown"] == 0
     assert result.summary["session_sharpe_annualized"] is None
     assert result.summary["exposure"] == 0
+
+
+def test_virtual_account_whole_shares_delayed_entry_and_cash_reconciliation():
+    from tarangatrace.paper import replay_account
+
+    frame = bars(count=15)
+    orders = signals(frame, [0, 1, 5, 14])
+    orders.loc[5, "direction"] = "DOWN"
+    account = replay_account(frame, orders, 1000, 1)
+    assert account["trades"] == 2
+    assert account["skip_reasons"] == {"overlapping_position": 1, "future_bars_unavailable": 1}
+    first, second = account["ledger"]
+    assert first["quantity"] == 9 and first["entry_price"] == 102
+    assert first["exit_price"] == 106.5
+    assert second["quantity"] == 9 and second["gross_inr"] == pytest.approx(-40.5)
+    assert account["gross_inr"] == pytest.approx(0)
+    assert account["ending_cash_inr"] == pytest.approx(1000 - 9 * (102 + 107) * .0022)
+    assert account["daily"][-1]["balance_inr"] == account["ending_cash_inr"]
+    assert account["maximum_drawdown"] > 0
+
+
+def test_virtual_account_reserves_costs_and_reduces_size_after_loss():
+    from tarangatrace.paper import replay_account
+
+    frame = bars(count=15)
+    orders = signals(frame, [0, 5], "DOWN")
+    account = replay_account(frame, orders, 102, 1)
+    assert account["trades"] == 0 and account["ending_cash_inr"] == 102
+    assert account["skip_reasons"] == {"insufficient_cash": 2}
+    account = replay_account(frame, orders, 215, 1)
+    assert [trade["quantity"] for trade in account["ledger"]] == [2, 1]
+    with pytest.raises(ValueError, match="Starting cash"):
+        replay_account(frame, orders, float("nan"), 1)
