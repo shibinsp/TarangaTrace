@@ -15,6 +15,7 @@ from .features import add_targets, build_features
 from .ingestion import upstox
 from .models import CLASS_ORDER, metric_summary, session_bootstrap
 from .models.engine import MODEL_NAMES
+from .models.evaluation import directional_metrics
 from .validation import validate_bars
 
 
@@ -184,10 +185,10 @@ def watch(run, csv, calendar):
 
 
 def _target_status(historical, forward, summary, config):
-    if summary["completed_sessions"] < 60:
-        return "IN_PROGRESS"
     if summary["missed"] or not summary["eligible"]:
         return "INCOMPLETE_RECORDING"
+    if summary["completed_sessions"] < 60:
+        return "IN_PROGRESS"
     if (config.holdout_sessions != 60 or config.movement_threshold_bps != 5
             or set(config.symbols) != set(EngineConfig().symbols)):
         return "OUTSIDE_RESEARCH_PLAN"
@@ -226,8 +227,15 @@ def score(run, csv, calendar):
                "first_session": completed[0], "last_session": completed[-1],
                "eligible": len(eligible), "recorded": len(rows), "missed": len(eligible) - len(rows)}
     summary["recording_coverage"] = len(rows) / len(eligible) if len(eligible) else None
+    counts = eligible.groupby("session").size()
+    summary["per_session"] = {
+        day: {"eligible": int(counts.get(day, 0)), "recorded": 0,
+              "missed": int(counts.get(day, 0)), "correct": 0, "accuracy": None}
+        for day in completed
+    }
     if not rows:
-        return {**summary, "accuracy": None,
+        return {**summary, "accuracy": None, "directional_calls": 0, "directional_hit_rate": None,
+                "directional_signals": directional_metrics([], [], len(eligible)),
                 "target_status": _target_status(historical["bootstrap"], {}, summary, config)}
     recorded = pd.DataFrame(rows)
     recorded["timestamp"] = recorded.timestamp.dt.tz_convert("Asia/Kolkata")
@@ -247,7 +255,12 @@ def score(run, csv, calendar):
                  for name in MODEL_NAMES if name != "logistic_regression"}
     intervals = session_bootstrap(labels, probs, matched.session, seed=config.seed,
                                   samples=config.bootstrap_samples, baseline_predictions=baselines)
-    calls = matched.direction.isin(["UP", "DOWN"])
+    for day, subset in matched.groupby("session"):
+        daily = summary["per_session"][day]
+        correct = int(subset.predicted_direction.eq(subset.y_5).sum())
+        daily.update(recorded=len(subset), missed=daily["eligible"] - len(subset),
+                     correct=correct, accuracy=correct / len(subset))
+    signals = directional_metrics(matched.direction, labels, len(eligible))
     summary["target_status"] = _target_status(historical["bootstrap"], intervals, summary, config)
     summary["historical_intervals"] = historical["bootstrap"].get("intervals")
     summary["per_symbol"] = {}
@@ -262,6 +275,6 @@ def score(run, csv, calendar):
     return {**summary, "accuracy": metrics["accuracy"], "balanced_accuracy": metrics["balanced_accuracy"],
             "baseline_accuracy": {name: float((np.array(CLASS_ORDER)[pred] == labels).mean())
                                   for name, pred in baselines.items()},
-            "directional_calls": int(calls.sum()),
-            "directional_hit_rate": float((matched.direction[calls] == labels[calls]).mean()) if calls.any() else None,
+            "directional_signals": signals, "directional_calls": signals["calls"],
+            "directional_hit_rate": signals["hit_rate"],
             "bootstrap": intervals}

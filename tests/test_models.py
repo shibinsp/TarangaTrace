@@ -160,6 +160,7 @@ def test_fixed_holdout_shared_by_walk_forward_and_final_scoring():
     assert result.report["split"]["date_assignment"]["test"] == expected
     assert folds["excluded_final_holdout_dates"] == expected
     assert result.report["directional_signals"] == {
+        "by_side": {side: {"calls": 0, "correct": 0, "hit_rate": None} for side in ("UP", "DOWN")},
         "calls": 0, "correct": 0, "eligible": len(result.predictions), "coverage": 0, "hit_rate": None}
     with pytest.raises(ValueError, match="Insufficient sessions"):
         chronological_split(frame, 5, holdout_sessions=60)
@@ -173,3 +174,14 @@ def test_accuracy_gain_uses_best_baseline_in_each_paired_draw():
                                   baseline_predictions={"a": [2, 0], "b": [0, 2]},
                                   samples=200, min_sessions=2)["intervals"]
     assert intervals["accuracy_gain_over_best_baseline"] == {"lower": 0, "upper": 0.5}
+
+
+def test_directional_hit_rate_counts_flat_misses_and_missing_bars():
+    from tarangatrace.models.evaluation import directional_metrics
+
+    result = directional_metrics(["UP", "UP", "DOWN", "FLAT", "ABSTAIN"],
+                                 ["UP", "FLAT", "UP", "FLAT", "DOWN"], 10)
+    assert result["coverage"] == 0.3
+    assert result["hit_rate"] == 1 / 3
+    assert result["by_side"]["UP"] == {"calls": 2, "correct": 1, "hit_rate": 0.5}
+    assert result["by_side"]["DOWN"] == {"calls": 1, "correct": 0, "hit_rate": 0.0}

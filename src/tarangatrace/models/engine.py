@@ -13,7 +13,13 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 from ..movement import movement_sign
-from .evaluation import CLASS_ORDER, evaluate_groups, metric_summary, session_bootstrap
+from .evaluation import (
+    CLASS_ORDER,
+    directional_metrics,
+    evaluate_groups,
+    metric_summary,
+    session_bootstrap,
+)
 
 MODEL_NAMES = ("majority", "frequency", "persistence", "no_change", "logistic_regression")
 
@@ -245,12 +251,9 @@ def train_and_evaluate(frame: pd.DataFrame, feature_columns: Sequence[str], hori
     predictions["target_timestamp"] = test[f"target_time_{horizon}"].to_numpy()
     if model.fingerprint != frozen_fingerprint:
         raise RuntimeError("Model changed during holdout evaluation.")
-    calls = predictions[predictions["direction"].isin(("UP", "DOWN"))]
-    correct_calls = int(calls["direction"].eq(calls["actual_direction"]).sum())
     report = {
-        "directional_signals": {"calls": len(calls), "eligible": len(predictions), "correct": correct_calls,
-                                "coverage": len(calls) / len(predictions),
-                                "hit_rate": correct_calls / len(calls) if len(calls) else None},
+        "directional_signals": directional_metrics(predictions.direction, predictions.actual_direction,
+                                                   len(predictions)),
         "horizon_minutes": horizon, "data_mode": data_mode, "seed": seed,
         "model_version": frozen_fingerprint, "selected_model": model.selected_name,
         "selection_criterion": "Lowest validation multiclass log loss; fixed preference order for exact ties",

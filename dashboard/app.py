@@ -15,6 +15,12 @@ from tarangatrace.config import EngineConfig
 from tarangatrace.ingestion import upstox
 
 
+def show_call_breakdown(signals):
+    if signals.get("by_side") and signals["calls"]:
+        table = pd.DataFrame.from_dict(signals["by_side"], orient="index").rename_axis("Direction")
+        st.dataframe(table.style.format({"hit_rate": "{:.2%}"}, na_rep="—"))
+
+
 def show_paper_scores(run_dir, version, workspace, project):
     st.subheader("Forward accuracy · 5 minutes")
     try:
@@ -63,12 +69,22 @@ def show_paper_scores(run_dir, version, workspace, project):
     st.write("90% target · " + result["target_status"].replace("_", " ").lower())
     st.write(f"{result['recorded']:,} of {result['eligible']:,} eligible forecasts recorded · "
              f"{result['missed']:,} missed")
+    if result["target_status"] == "INCOMPLETE_RECORDING":
+        st.warning("The 90% test requires complete recording. Accuracy covers only saved forecasts. "
+                   "Missed forecasts from closed sessions cannot be recovered.")
+    with st.expander("Daily recording coverage", expanded=bool(result["missed"])):
+        daily = pd.DataFrame.from_dict(result["per_session"], orient="index").rename_axis("Session")
+        st.dataframe(daily.style.format({"accuracy": "{:.2%}"}, na_rep="—"))
     if result["accuracy"] is not None:
         accuracy, baseline, calls = st.columns(3)
         accuracy.metric("Forward accuracy", f"{result['accuracy']:.2%}")
         baseline.metric("Best forward baseline", f"{max(result['baseline_accuracy'].values()):.2%}")
         hit_rate = result["directional_hit_rate"]
         calls.metric("Directional hit rate", "No calls" if hit_rate is None else f"{hit_rate:.2%}")
+        signals = result["directional_signals"]
+        st.caption(f"{signals['calls']:,} directional calls across {signals['eligible']:,} eligible bars "
+                   f"({signals['coverage']:.2%} coverage).")
+        show_call_breakdown(signals)
         st.dataframe(pd.DataFrame.from_dict(result["per_symbol"], orient="index").rename_axis("Stock")
                      .style.format({"accuracy": "{:.2%}"}, na_rep="—"))
         intervals = result["bootstrap"]["intervals"]
@@ -332,6 +348,7 @@ elif page == "Model comparison":
             st.write(f"{signals['correct']:,} correct ({signals['hit_rate']:.1%} hit rate).")
         else:
             st.caption("No directional calls were issued. Hit rate is undefined.")
+        show_call_breakdown(signals)
     intervals = evaluation["bootstrap"].get("intervals") or {}
     gain = intervals.get("accuracy_gain_over_best_baseline")
     if gain:

@@ -8,6 +8,23 @@ from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_f
 CLASS_ORDER = ("DOWN", "FLAT", "UP")
 
 
+def directional_metrics(directions, outcomes, eligible):
+    """Score issued calls, counting FLAT outcomes as misses and gaps in coverage."""
+    signals = np.asarray(directions)
+    actual = np.asarray(outcomes)
+    by_side = {}
+    for side in ("UP", "DOWN"):
+        mask = signals == side
+        count = int(mask.sum())
+        hits = int((actual[mask] == side).sum())
+        by_side[side] = {"calls": count, "correct": hits, "hit_rate": hits / count if count else None}
+    calls = sum(row["calls"] for row in by_side.values())
+    correct = sum(row["correct"] for row in by_side.values())
+    return {"calls": calls, "eligible": eligible, "correct": correct,
+            "coverage": calls / eligible if eligible else None,
+            "hit_rate": correct / calls if calls else None, "by_side": by_side}
+
+
 def metric_summary(labels, probabilities, confidence_threshold: float = 0.55) -> dict:
     """Evaluate every eligible observation, including abstentions, in fixed class order."""
     y = np.asarray(labels, dtype=str)

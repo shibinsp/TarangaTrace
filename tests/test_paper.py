@@ -96,12 +96,25 @@ def test_paper_record_and_score(tmp_path, monkeypatch, capsys, provider):
     assert result["completed_sessions"] == 1
     assert result["bootstrap"]["intervals"] is None
     assert result["accuracy"] in (0, 0.25, 0.5, 0.75, 1)
-    assert result["target_status"] == "IN_PROGRESS"
+    assert result["target_status"] == "INCOMPLETE_RECORDING"
+    assert result["per_session"][days[0]]["missed"] == 696
+    assert result["per_session"][days[0]]["accuracy"] == result["accuracy"]
+    assert result["directional_signals"]["coverage"] == result["directional_calls"] / 700
     assert paper.paper_calendar(run, result["model_version"]) == days
     assert result["first_session"] == result["last_session"] == days[0]
     assert set(result["per_symbol"]) == set(config.symbols)
     assert sum(stock["correct"] for stock in result["per_symbol"].values()) == result["accuracy"] * 4
     assert all(stock["recorded"] == 2 for stock in result["per_symbol"].values())
+
+    clock += pd.Timedelta(days=1)
+    second_day = generate_bars(sessions=1, symbols=config.symbols, start=days[1])
+    combined = tmp_path / "two_days.csv"
+    pd.concat([bars, second_day]).to_csv(combined, index=False)
+    later = paper.score(run, combined, days)
+    assert later["per_session"][days[1]] == {
+        "eligible": 700, "recorded": 0, "missed": 700, "correct": 0, "accuracy": None}
+    assert later["accuracy"] == result["accuracy"]
+    assert later["recording_coverage"] == 4 / 1400
 
 
 def test_target_requires_complete_coverage_and_both_interval_bounds():
@@ -111,6 +124,7 @@ def test_target_requires_complete_coverage_and_both_interval_bounds():
         "accuracy": {"lower": .90}, "accuracy_gain_over_best_baseline": {"lower": .01}}}
     tied = {**good, "intervals": {**good["intervals"], "accuracy_gain_over_best_baseline": {"lower": 0}}}
     assert paper._target_status(good, good, summary, config) == "NUMERICAL_CRITERIA_MET"
+    assert paper._target_status(good, good, {**summary, "completed_sessions": 1}, config) == "IN_PROGRESS"
     assert paper._target_status(good, tied, summary, config) == "TARGET_MISSED"
     assert paper._target_status(tied, good, summary, config) == "TARGET_MISSED"
     assert paper._target_status(good, good, {**summary, "missed": 1}, config) == "INCOMPLETE_RECORDING"
