@@ -57,7 +57,7 @@ def test_paper_record_and_score(tmp_path, monkeypatch, capsys, provider):
         nonlocal clock
         waits.append(seconds)
         clock += pd.Timedelta(seconds=seconds)
-        if clock.minute == 25:
+        if 25 <= clock.minute <= 30:
             bars[bars.timestamp <= clock].to_csv(source, index=False)
 
     monkeypatch.setattr(paper, "sleep", advance)
@@ -81,12 +81,12 @@ def test_paper_record_and_score(tmp_path, monkeypatch, capsys, provider):
 
         monkeypatch.setattr(upstox.requests, "get", get)
         main(["paper-watch", "--run-dir", str(run), "--upstox", "--calendar", str(calendar)])
-        assert len(calls) == 3
+        assert len(calls) == 13
         assert all("/intraday/NSE_EQ%7C" in url and url.endswith("/minutes/1") for url in calls)
     else:
         main(["paper-watch", *args])
     session = json.loads(capsys.readouterr().out)["result"]
-    assert waits == ([3, 2, 60] if provider == "csv" else [5, 60])
+    assert waits == ([3, 2] if provider == "csv" else [5]) + [60] * 6
     assert session["recorded_minutes"] == 2
     assert session["missed_minutes"] == 348
     assert session["missing"][0] == "09:37"
@@ -98,6 +98,10 @@ def test_paper_record_and_score(tmp_path, monkeypatch, capsys, provider):
     main(["paper-score", *args])
     result = json.loads(capsys.readouterr().out)["result"]
     account = result["account"]
+    marked = paper.intraday_account(run, days[0], result["model_version"])
+    assert marked["equity_inr"] == pytest.approx(account["ending_cash_inr"])
+    assert marked["closed_trades"] == account["trades"]
+    assert not marked["positions"] and not marked["pending"]
     assert account["starting_cash_inr"] == 100000
     if provider == "upstox":
         assert account["trades"] > 0

@@ -22,6 +22,12 @@ class BacktestResult:
     equity_curve: pd.DataFrame
 
 
+def affordable_shares(allocation, balance, entry_price, one_side):
+    """Reserve round-trip costs without reinvesting gains."""
+    available = max(0, min(allocation, balance))
+    return int(available / (entry_price * (1 + 2 * one_side)))
+
+
 def run_backtest(bars: pd.DataFrame, predictions: pd.DataFrame, horizon: int,
                  *, cost_bps_per_side: float = 5.0, slippage_bps_per_side: float = 0.0,
                  delay_bars: int = 0, initial_cash: float | None = None) -> BacktestResult:
@@ -139,8 +145,7 @@ def run_backtest(bars: pd.DataFrame, predictions: pd.DataFrame, horizon: int,
         if initial_cash is not None:
             # The prior position has closed by this entry. Keep gains in cash and
             # reduce purchasing power after losses, reserving both sides' costs.
-            available = max(0, min(allocation, balances[symbol]))
-            quantity = int(available / (entry_price * (1 + 2 * one_side)))
+            quantity = affordable_shares(allocation, balances[symbol], entry_price, one_side)
             if quantity < 1:
                 skip("insufficient_cash")
                 continue

@@ -21,7 +21,7 @@ def show_call_breakdown(signals):
         st.dataframe(table.style.format({"hit_rate": "{:.2%}"}, na_rep="—"))
 
 
-def show_paper_scores(run_dir, version, workspace, project):
+def show_paper_scores(run_dir, version, workspace, project, capital):
     st.subheader("Forward accuracy · 5 minutes")
     try:
         calendar = paper.paper_calendar(run_dir, version)
@@ -47,8 +47,6 @@ def show_paper_scores(run_dir, version, workspace, project):
         except (ValueError, OSError) as exc:
             st.info(str(exc))
             return
-    capital = st.number_input("Starting virtual cash (₹)", min_value=1.0, value=100000.0,
-                              step=1000.0, key=f"forward_capital_{run_dir.name}")
     key += f"_{capital}"
     if st.button("Score recorded forecasts"):
         st.session_state.pop(key, None)
@@ -271,6 +269,8 @@ if page == "Overview":
     if (run_dir / "paper_5m.sqlite").exists() and "5" in report["horizons"]:
         st.subheader("Forward paper recording · 5 minutes")
         day = st.date_input("Session date (IST)", value=pd.Timestamp.now(tz="Asia/Kolkata").date())
+        capital = st.number_input("Starting virtual cash (₹)", min_value=1.0, value=100000.0,
+                                  step=1000.0, key=f"forward_capital_{run_dir.name}")
         st.button("Refresh recording status")
         try:
             progress = paper.session_progress(run_dir, day.isoformat(), report["horizons"]["5"]["model_version"])
@@ -285,7 +285,28 @@ if page == "Overview":
             if progress["latest"]:
                 st.caption(f"Latest completed bar · {progress['latest']}")
                 st.dataframe(pd.DataFrame(progress["forecasts"]), hide_index=True)
-        show_paper_scores(run_dir, report["horizons"]["5"]["model_version"], root, project)
+            try:
+                account = paper.intraday_account(run_dir, day.isoformat(), report["horizons"]["5"]["model_version"],
+                                                 capital)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                st.warning(str(exc))
+            else:
+                if account:
+                    st.subheader("Intraday virtual account")
+                    st.caption(f"Through {account['as_of']} · {account['closed_trades']} closed trades · "
+                               "Open P&L includes entry costs. Refresh to read the latest saved bar.")
+                    equity, realized, open_pnl = st.columns(3)
+                    equity.metric("Paper equity", f"₹{account['equity_inr']:,.2f}")
+                    realized.metric("Realized P&L", f"₹{account['realized_inr']:,.2f}")
+                    open_pnl.metric("Open P&L", f"₹{account['unrealized_inr']:,.2f}")
+                    if account["positions"]:
+                        st.dataframe(pd.DataFrame(account["positions"]), hide_index=True)
+                    else:
+                        st.caption("No open positions at this bar.")
+                    if account["pending"]:
+                        st.write("Waiting for the entry bar to close")
+                        st.dataframe(pd.DataFrame(account["pending"]), hide_index=True)
+        show_paper_scores(run_dir, report["horizons"]["5"]["model_version"], root, project, capital)
     from tarangatrace.replay import replay_table
 
     metadata = json.loads((run_dir / "manifest.json").read_text())["provenance"]

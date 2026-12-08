@@ -147,3 +147,21 @@ def test_virtual_account_reserves_costs_and_reduces_size_after_loss():
     assert [trade["quantity"] for trade in account["ledger"]] == [2, 1]
     with pytest.raises(ValueError, match="Starting cash"):
         replay_account(frame, orders, float("nan"), 1)
+
+
+@pytest.mark.parametrize("direction, sign", [("UP", 1), ("DOWN", -1)])
+def test_intraday_position_lifecycle_uses_only_completed_prices(direction, sign):
+    from tarangatrace.paper import mark_account, replay_account
+
+    frame = bars(count=12)
+    orders = signals(frame, [0, 1], direction)
+    pending = mark_account(frame.iloc[:2], orders, 1000, 1)
+    assert len(pending["pending"]) == 1 and not pending["positions"]
+    assert pending["equity_inr"] == 1000
+    opened = mark_account(frame.iloc[:3], orders, 1000, 1)
+    assert len(opened["positions"]) == 1 and not opened["pending"]
+    assert opened["unrealized_inr"] == pytest.approx(9 * (sign * .5 - 102 * .0011))
+    assert opened["realized_inr"] == 0
+    closed = mark_account(frame.iloc[:7], orders, 1000, 1)
+    assert not closed["positions"] and closed["closed_trades"] == 1
+    assert closed["equity_inr"] == pytest.approx(replay_account(frame, orders, 1000, 1)["ending_cash_inr"])
